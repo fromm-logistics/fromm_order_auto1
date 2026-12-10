@@ -522,6 +522,8 @@ def run_invoice_main():
                             zip_bytes = uploaded_file.read()
                             pw = password_input.encode('utf-8')
                             all_dfs = []
+                            skip_log = []
+                            file_stats = []
 
                             # pyzipper(AES) 우선, 없으면 표준 zipfile(ZipCrypto) 사용
                             try:
@@ -547,11 +549,20 @@ def run_invoice_main():
                                 if not file_names:
                                     st.error("❌ ZIP 내에 xlsx 파일이 없습니다.")
                                 else:
-                                    skip_log = []
-                                    file_stats = []
                                     for fname in file_names:
                                         try:
-                                            data = zf.read(fname)
+                                            try:
+                                                data = zf.read(fname)
+                                            except RuntimeError as pw_err:
+                                                skip_log.append(f"{fname}: 비밀번호 오류 또는 파일 손상 — {pw_err}")
+                                                continue
+                                            except NotImplementedError:
+                                                skip_log.append(
+                                                    f"{fname}: AES 암호화 ZIP입니다. 서버에 pyzipper 패키지가 필요합니다 "
+                                                    f"(requirements.txt에 pyzipper 추가)"
+                                                )
+                                                continue
+
                                             df_raw = pd.read_excel(
                                                 io.BytesIO(data), engine='openpyxl', dtype=str
                                             )
@@ -570,7 +581,7 @@ def run_invoice_main():
                                             # 1. '판매사 품주번호' 열 확인
                                             col_id = '판매사 품주번호'
                                             if col_id not in df_raw.columns:
-                                                skip_log.append(f"{fname}: '{col_id}' 열 없음")
+                                                skip_log.append(f"{fname}: '{col_id}' 열 없음 (감지된 열: {list(df_raw.columns)})")
                                                 continue
 
                                             # NAN_ 형식, 순수 숫자(증정품), 빈값 행 제거
@@ -609,7 +620,7 @@ def run_invoice_main():
                                             file_stats.append(f"✅ {fname}: {len(df_raw)}행")
 
                                         except Exception as file_err:
-                                            skip_log.append(f"{fname}: 오류 — {file_err}")
+                                            skip_log.append(f"{fname}: 오류 — {type(file_err).__name__}: {file_err}")
                                             continue
 
                                     # 처리 현황 저장 (rerun 후에도 표시)
@@ -617,7 +628,10 @@ def run_invoice_main():
                                     st.session_state['fb_skip_log'] = skip_log
 
                             if not all_dfs:
-                                raise ValueError("처리된 데이터가 없습니다. 파일 구조를 확인해 주세요.")
+                                # 실패 사유를 바로 화면에 표시
+                                for s in skip_log:
+                                    st.warning(f"⚠️ {s}")
+                                raise ValueError("처리된 데이터가 없습니다. 위 경고의 사유를 확인해 주세요.")
 
                             # 5+6. 전체 합치기 + 중복 제거 (id+courier 기준, amount 합산)
                             df_combined = pd.concat(all_dfs, ignore_index=True)
