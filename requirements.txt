@@ -4,3 +4,4 @@ openpyxl
 numpy
 gspread
 google-auth
+pyzipper
