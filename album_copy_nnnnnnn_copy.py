@@ -463,6 +463,12 @@ def run_album():
                     df_add["재고명"] = custom["상품명"]
                     df_add["실결제금액"] = df_add["수량"] * df_add["상품금액"]
 
+                # 해외 추가행: '판매사 품주번호'에서 앞 id 숫자 제거 (예: 1632715-123-1 → 123-1)
+                if "판매사 품주번호" in add_intl.columns:
+                    add_intl["판매사 품주번호"] = add_intl["판매사 품주번호"].astype(str).map(
+                        lambda v: v.split("-", 1)[1] if "-" in v and not v.upper().startswith("NAN_") else v
+                    )
+
                 # 합본 생성
                 dom_all = pd.concat([dom.drop(columns=["원주문번호"]), add_dom.drop(columns=["원주문번호"], errors="ignore")], ignore_index=True)
                 intl_all = pd.concat([intl.drop(columns=["원주문번호"]), add_intl.drop(columns=["원주문번호"], errors="ignore")], ignore_index=True)
