@@ -454,7 +454,9 @@ def _process_fs(df: pd.DataFrame, tp: dict, limit: int, special_set: set = None,
     m = (res['국가코드'] != 'KR') & (res['결제통화'] == 'KRW')
     res.loc[m, '결제통화'] = 'USD'
     res['상품금액'] = res['상품금액'].astype(float)
-    res.loc[m, '상품금액'] = res.loc[m, '상품금액'] / 1000
+    # 금액 1(원래 0이었거나 특전/포카)은 그대로 1 유지, 1보다 큰 금액만 /1000
+    m_div = m & (res['상품금액'] > 1)
+    res.loc[m_div, '상품금액'] = res.loc[m_div, '상품금액'] / 1000
     res['실결제금액'] = res['수량'] * res['상품금액']
     res = res[res['수량'] > 0].copy()
     res['상품명'] = res['재고명']
