@@ -7,8 +7,264 @@ import numpy as np
 from openpyxl import load_workbook
 from openpyxl.styles import PatternFill
 
+
+# ───────────────────────────────────────────────────
+# 금액별 포카 — 공통 헬퍼
+# ───────────────────────────────────────────────────
+def _scroll_top():
+    """포카 설정 화면 진입 시 페이지 상단(스크롤 컨테이너 #stMain)으로 이동."""
+    import streamlit.components.v1 as _stc
+    _stc.html(
+        "<script>setTimeout(function(){"
+        "var el=window.parent.document.getElementById('stMain');"
+        "if(el)el.scrollTo({top:0,behavior:'smooth'});"
+        "},80);</script>",
+        height=0
+    )
+
+
+def _insert_poka_rows(res: pd.DataFrame, df: pd.DataFrame, bonus_configs: list) -> pd.DataFrame:
+    """라운드별 설정(재고/환율/기준/제한/상품정보)에 따라 포카 행을 res에 추가."""
+    _df_orig = df.copy()
+    _df_orig['수량'] = pd.to_numeric(_df_orig['수량'], errors='coerce').fillna(0).astype(int)
+    _df_orig['상품금액'] = pd.to_numeric(_df_orig['상품금액'], errors='coerce').fillna(0).astype(float)
+
+    # 원본 res 스냅샷 — 라운드 간 bonus row 혼입 방지
+    res_snap = res.copy()
+    all_bonus_rows = []
+
+    for bc in bonus_configs:
+        _bc_sel    = list(bc['selected'])
+        _bc_rate   = float(bc['rate'])
+        _bc_base   = int(bc['base'])
+        _bc_cap    = int(bc['cap']) if bc.get('cap') is not None else None
+        _bc_pname  = str(bc['상품명'])
+        _bc_option = str(bc['옵션명'])
+        _bc_jname  = str(bc['재고명'])
+        _bc_jcode  = str(bc['재고코드'])
+
+        def _bc_amount(row, sel=_bc_sel, rate=_bc_rate):
+            if row['결제통화'] == 'USD' and row['재고명'] in sel:
+                return row['상품금액'] * row['수량'] * rate
+            elif row['결제통화'] == 'KRW' and row['재고명'] in sel:
+                return row['상품금액'] * row['수량']
+            return 0
+
+        _df_orig['_금액'] = _df_orig.apply(_bc_amount, axis=1)
+        _order_totals = _df_orig.groupby('주문번호')['_금액'].sum()
+
+        for orig_no, total in _order_totals.items():
+            qty = int(total // _bc_base)
+            if _bc_cap is not None:
+                qty = min(qty, _bc_cap)
+            if qty <= 0:
+                continue
+            # 원본 스냅샷에서만 템플릿 탐색 → 이전 라운드 bonus row 혼입 없음
+            mask = (
+                res_snap['주문번호'].astype(str).str.startswith(str(orig_no) + '-') &
+                res_snap['재고명'].isin(_bc_sel)
+            )
+            if not mask.any():
+                continue
+            tmpl = res_snap[mask].iloc[0].copy()
+            tmpl['상품명']     = _bc_pname
+            tmpl['옵션명']     = _bc_option
+            tmpl['재고명']     = _bc_jname
+            tmpl['재고코드']   = _bc_jcode
+            tmpl['수량']       = qty
+            tmpl['상품무게']   = 1
+            tmpl['상품금액']   = 1
+            tmpl['실결제금액'] = qty
+            tmpl['id']         = ''
+            all_bonus_rows.append(tmpl.to_dict())
+
+    if all_bonus_rows:
+        res = pd.concat([res, pd.DataFrame(all_bonus_rows, columns=res.columns)], ignore_index=True)
+    return res
+
+
+def _run_poka_flow(df: pd.DataFrame, box_limit_val: int = 15000):
+    """금액별 포카 추가 UI (여러 라운드 누적 → 최종 실행)."""
+    poka_step = st.session_state.get('gp_step', 1)
+
+    if st.button("← 취소", key="gp_cancel"):
+        st.session_state['gp_mode'] = False
+        st.session_state['gp_configs'] = []
+        st.session_state['gp_selected'] = []
+        st.session_state.pop('gp_step', None)
+        st.rerun()
+
+    completed = st.session_state.get('gp_configs', [])
+    round_no = len(completed) + 1
+
+    # ── 완료된 라운드 요약 ──
+    if completed:
+        st.markdown("##### ✅ 완료된 포카 설정")
+        for i, cfg in enumerate(completed, 1):
+            cap_str = str(cfg['cap']) if cfg.get('cap') is not None else '무제한'
+            st.info(f"라운드 {i} | 재고명: **{cfg['재고명']}** | 기준: {cfg['base']:,}원 | 최대: {cap_str}")
+
+    # ── Step 1: 재고 체크박스 선택 ──
+    if poka_step == 1:
+        if st.session_state.pop('gp_scroll', False):
+            _scroll_top()
+        st.markdown(f"### 💰 금액별 포카 추가 — 라운드 {round_no} · 재고 선택")
+
+        _df_num = pd.DataFrame(df.to_dict('records'))
+        _price = pd.to_numeric(_df_num['상품금액'], errors='coerce').fillna(0)
+        all_products = sorted(_df_num.loc[_price != 0, '재고명'].dropna().unique())
+
+        # 이전 라운드에서 이미 선택된 재고 제외
+        already_used = set()
+        for _cfg in completed:
+            already_used.update(_cfg.get('selected', []))
+        poka_products = [p for p in all_products if p not in already_used]
+
+        if not poka_products:
+            st.info("선택 가능한 재고가 없습니다. 모든 재고가 이전 라운드에서 선택되었습니다.")
+        else:
+            saved_selected = set(st.session_state.get('gp_selected', []))
+            new_selected = []
+
+            st.markdown("##### 재고명 선택")
+            if already_used:
+                st.caption(f"✅ 이전 라운드에서 선택된 재고 {len(already_used)}개 제외됨")
+            for prod in poka_products:
+                checked = st.checkbox(prod, value=(prod in saved_selected),
+                                      key=f"gp_chk_{round_no}_{prod}")
+                if checked:
+                    new_selected.append(prod)
+
+            st.session_state['gp_selected'] = new_selected
+
+            if new_selected and st.button("다음 →", key="gp_next1"):
+                st.session_state['gp_step'] = 2
+                st.session_state['gp_scroll'] = True
+                st.rerun()
+
+        # 선택 가능한 재고가 없는데 이미 완료된 라운드가 있으면 바로 실행 가능하도록 안내
+        if not poka_products and completed:
+            if st.button("✅ 실행 (완료된 설정으로)", key="gp_run_done"):
+                _execute_poka(df, completed, box_limit_val)
+
+    # ── Step 2: 환율 + 주문별 총액 + 금액 기준 + 상품정보 + 실행 ──
+    elif poka_step == 2:
+        if st.session_state.pop('gp_scroll', False):
+            _scroll_top()
+        st.markdown(f"### 💰 금액별 포카 추가 — 라운드 {round_no} · 설정")
+
+        selected = list(st.session_state.get('gp_selected', []))
+
+        rate = st.number_input(
+            "환율 (USD → KRW, 선택한 재고 전체 적용)",
+            min_value=1, value=1000,
+            key=f"gp_rate_{round_no}"
+        )
+
+        # 주문별 총 실결제금액 계산
+        _df2 = pd.DataFrame(df.to_dict('records'))
+        _df2['수량'] = pd.to_numeric(_df2['수량'], errors='coerce').fillna(0).astype(int)
+        _df2['상품금액'] = pd.to_numeric(_df2['상품금액'], errors='coerce').fillna(0).astype(float)
+
+        def calc_amount(row, _sel=selected, _rate=rate):
+            if row['결제통화'] == 'USD' and row['재고명'] in _sel:
+                return row['상품금액'] * row['수량'] * _rate
+            elif row['결제통화'] == 'KRW' and row['재고명'] in _sel:
+                return row['상품금액'] * row['수량']
+            return 0
+
+        _df2['_금액'] = _df2.apply(calc_amount, axis=1)
+        order_totals = _df2.groupby('주문번호')['_금액'].sum().reset_index()
+        order_totals.columns = ['주문번호', '총 실결제금액']
+        order_totals['총 실결제금액'] = order_totals['총 실결제금액'].astype(int)
+
+        st.dataframe(order_totals, use_container_width=True, hide_index=True)
+
+        st.markdown("---")
+        base = st.number_input("금액 기준", min_value=1, value=50000,
+                               key=f"gp_base_{round_no}")
+
+        limit_type = st.radio("제한 여부", ["무제한", "제한"], horizontal=True,
+                              key=f"gp_limit_{round_no}")
+
+        cap = None
+        if limit_type == "제한":
+            cap = st.number_input("최대 수량 (제한)", min_value=1, value=7,
+                                  key=f"gp_cap_{round_no}")
+
+        def get_qty(total):
+            q = int(total // base)
+            if cap is not None:
+                q = min(q, cap)
+            return q
+
+        order_totals['포카 수량'] = order_totals['총 실결제금액'].apply(get_qty)
+        order_totals_show = order_totals[order_totals['포카 수량'] > 0]
+        if not order_totals_show.empty:
+            st.markdown("##### 📦 포카 지급 결과")
+            st.dataframe(order_totals_show, use_container_width=True, hide_index=True)
+        else:
+            st.info("조건에 해당하는 주문이 없습니다.")
+
+        # ── 포카 상품 정보 입력 ──
+        st.markdown("---")
+        st.markdown("##### 📝 추가할 포카 상품 정보 입력")
+        bonus_pname  = st.text_input("상품명",  key=f"gp_pname_{round_no}")
+        bonus_option = st.text_input("옵션명",  key=f"gp_option_{round_no}")
+        bonus_jname  = st.text_input("재고명",  key=f"gp_jname_{round_no}")
+        bonus_jcode  = st.text_input("재고코드", key=f"gp_jcode_{round_no}")
+
+        all_filled = bool(bonus_pname and bonus_option and bonus_jname and bonus_jcode)
+
+        def _build_cfg():
+            return {
+                'selected': list(selected),
+                'rate':     int(rate),
+                'base':     int(base),
+                'cap':      int(cap) if cap is not None else None,
+                '상품명':   str(bonus_pname),
+                '옵션명':   str(bonus_option),
+                '재고명':   str(bonus_jname),
+                '재고코드': str(bonus_jcode),
+            }
+
+        col_prev, col_more, col_exec = st.columns([1, 2, 2])
+        with col_prev:
+            if st.button("← 이전", key="gp_prev"):
+                st.session_state['gp_step'] = 1
+                st.rerun()
+        with col_more:
+            if st.button("➕ 포카 1번 더 추가하기", disabled=not all_filled, key="gp_more"):
+                prev = list(st.session_state.get('gp_configs', []))
+                prev.append(_build_cfg())
+                st.session_state['gp_configs'] = prev
+                st.session_state['gp_step'] = 1
+                st.session_state['gp_selected'] = []
+                st.session_state['gp_scroll'] = True
+                st.rerun()
+        with col_exec:
+            if st.button("✅ 실행", disabled=not all_filled, key="gp_run"):
+                configs = list(st.session_state.get('gp_configs', []))
+                configs.append(_build_cfg())
+                _execute_poka(df, configs, box_limit_val)
+
+
+def _execute_poka(df: pd.DataFrame, configs: list, box_limit_val: int):
+    weights = st.session_state.get('fs_custom_weights', {})
+    buf_all, buf_dom, buf_int = _process_general(
+        df, weights, box_limit=box_limit_val, bonus_configs=configs
+    )
+    st.session_state['fs_buf_all'] = buf_all.getvalue()
+    st.session_state['fs_buf_dom'] = buf_dom.getvalue()
+    st.session_state['fs_buf_int'] = buf_int.getvalue()
+    st.session_state['gp_configs'] = []
+    st.session_state['gp_selected'] = []
+    st.session_state['gp_mode'] = False
+    st.success(f"GENERAL 변환 처리 완료 (포카 {len(configs)}종 추가 포함)!")
+
+
 # 가격 예측 및 카테고리 설정
-def _process_general(df: pd.DataFrame, weight_map: dict, box_limit: int):
+def _process_general(df: pd.DataFrame, weight_map: dict, box_limit: int, bonus_configs: list = None):
     df = df.copy()
     df['수량'] = pd.to_numeric(df['수량'], errors='coerce').fillna(0).astype(int)  # ← 추가
 
@@ -65,6 +321,10 @@ def _process_general(df: pd.DataFrame, weight_map: dict, box_limit: int):
     res = res[res['수량']>0].copy()
     res['상품명'] = res['상품명']
     res.loc[res['국가명'] == "Japan", '국가명'] = "."
+
+    # 3-1) 금액별 포카 행 삽입 (복수 라운드)
+    if bonus_configs:
+        res = _insert_poka_rows(res, df, bonus_configs)
 
     dom  = res[res['국가코드']=='KR'].copy()
     intl = res[res['국가코드']!='KR'].copy()
@@ -279,13 +539,27 @@ def run_md_general():
             st.session_state["fs_custom_weights"] = new_weights
             st.success("✅ 모든 무게 정보가 저장되었습니다.")
 
-        if df is not None and st.button("✅ 실행"):
-            weights = st.session_state.get('fs_custom_weights', {})
-            buf_all, buf_dom, buf_int = _process_general(df, weights, box_limit=15000)
-            st.session_state['fs_buf_all'] = buf_all.getvalue()
-            st.session_state['fs_buf_dom'] = buf_dom.getvalue()
-            st.session_state['fs_buf_int'] = buf_int.getvalue()
-            st.success("GENERAL 변환 처리 완료!")
+        if df is not None:
+            if not st.session_state.get('gp_mode', False):
+                col_run, col_poka = st.columns([1, 1])
+                with col_run:
+                    if st.button("✅ 실행"):
+                        weights = st.session_state.get('fs_custom_weights', {})
+                        buf_all, buf_dom, buf_int = _process_general(df, weights, box_limit=15000)
+                        st.session_state['fs_buf_all'] = buf_all.getvalue()
+                        st.session_state['fs_buf_dom'] = buf_dom.getvalue()
+                        st.session_state['fs_buf_int'] = buf_int.getvalue()
+                        st.success("GENERAL 변환 처리 완료!")
+                with col_poka:
+                    if st.button("💰 금액별 포카 추가"):
+                        st.session_state['gp_mode'] = True
+                        st.session_state['gp_step'] = 1
+                        st.session_state['gp_configs'] = []
+                        st.session_state['gp_selected'] = []
+                        st.session_state['gp_scroll'] = True
+                        st.rerun()
+            else:
+                _run_poka_flow(df, box_limit_val=15000)
 
         if 'fs_buf_all' in st.session_state:
             today = datetime.datetime.now().strftime("%y%m%d")
