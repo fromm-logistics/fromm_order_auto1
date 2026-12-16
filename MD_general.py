@@ -766,7 +766,15 @@ def _run_add_rows(df: pd.DataFrame, box_limit_val: int = 15000):
             not_found = []
             for t in tokens:
                 # 입력한 텍스트를 포함하는 주문번호를 모두 찾음 (예: 1111111111111_111111 → ...-1, ...-2)
-                hit = [o for o in orders if t in o.lower()]
+                # 박스 번호가 -2, -3 ... 인 것은 제외하고 -1(또는 번호 없는 것)만 남김
+                hit = []
+                for o in orders:
+                    if t not in o.lower():
+                        continue
+                    _m = re.search(r"-(\d+)$", o)
+                    if _m and int(_m.group(1)) > 1:
+                        continue
+                    hit.append(o)
                 if hit:
                     bulk_matched.extend(h for h in hit if h not in bulk_matched)
                 else:
