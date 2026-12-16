@@ -2,19 +2,26 @@
 # 사용 로그 기록(누가 / 언제 / 어떤 기능) + 관리자 전용 조회 화면
 #
 # [필요 설정 — Streamlit Cloud > Settings > Secrets]
-#   admin_password = "원하는비밀번호"                    # 사용 로그 화면 비밀번호 (필수, 맨 위에 입력)
-#   admin_emails = ["내이메일@gmail.com"]               # (선택) 자동 생성된 로그 시트를 구글 드라이브에서도 열람할 사람
-#   usage_log_spreadsheet_id = "구글시트 ID"            # (선택) 지정하지 않으면 'FROMM 사용로그' 시트를 자동 생성
-#   [gcp_service_account] ...                          # 기존 무게 DB에서 쓰던 서비스 계정 그대로 사용
+#   admin_password = "원하는비밀번호"     # 사용 로그 화면 비밀번호 (필수, 맨 위에 입력)
+#
+# 저장 위치: 이미 연결되어 있는 무게 DB 구글 시트 안에 '사용로그' 탭을 자동으로 만들어 저장
+#           (추가 공유/권한 설정 불필요). 구글 시트 연결이 안 되면 서버 임시 파일에 대신 기록.
+import csv
 import hmac
+import os
 import threading
 from datetime import datetime, timedelta, timezone
 
 import pandas as pd
 import streamlit as st
 
-LOG_TITLE = "FROMM 사용로그"     # 자동 생성되는 구글 시트 이름
+try:
+    from weight_db import WEIGHT_SPREADSHEET_ID, WEIGHT_SHEET_NAME
+except Exception:                      # weight_db를 못 불러와도 로그 기능은 동작하도록
+    WEIGHT_SPREADSHEET_ID, WEIGHT_SHEET_NAME = "", "재고무게DB"
+
 LOG_TAB = "사용로그"
+LOCAL_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "usage_log_local.csv")
 HEADER = ["일시", "사용자", "기능", "동작", "상세"]
 KST = timezone(timedelta(hours=9))
 
@@ -66,17 +73,6 @@ def _secret(name, default=None):
         return default
 
 
-def admin_emails() -> set:
-    """(선택) 자동 생성되는 로그 시트를 구글 드라이브에서도 직접 열람할 사람. 화면 접근과는 무관."""
-    v = _secret("admin_emails", [])
-    if isinstance(v, str):
-        v = [v]
-    try:
-        return {str(x).strip().lower() for x in v if str(x).strip()}
-    except Exception:
-        return set()
-
-
 def is_admin() -> bool:
     """사용 로그 화면: 비밀번호를 맞게 입력한 세션만 True."""
     return bool(st.session_state.get("ul_auth"))
@@ -111,7 +107,8 @@ def _password_gate() -> bool:
 # ───────────────────────────────────────────────────
 # 구글 시트 연결
 # ───────────────────────────────────────────────────
-def _open_ws(creds_info: dict, sid: str, admins: list):
+def _open_ws(creds_info: dict, sid: str):
+    """무게 DB 시트(이미 서비스 계정에 연결됨) 안의 '사용로그' 탭을 열고, 없으면 만든다."""
     import gspread
     from google.oauth2.service_account import Credentials
 
@@ -121,47 +118,69 @@ def _open_ws(creds_info: dict, sid: str, admins: list):
                 "https://www.googleapis.com/auth/drive"],
     )
     gc = gspread.authorize(creds)
-
-    if sid:
-        sh = gc.open_by_key(sid)
-    else:
-        try:
-            sh = gc.open(LOG_TITLE)
-        except gspread.exceptions.SpreadsheetNotFound:
-            sh = gc.create(LOG_TITLE)
-            for e in admins:               # 관리자에게만 공유 (구글 드라이브에서도 직접 열람 가능)
-                try:
-                    sh.share(e, perm_type="user", role="writer", notify=False)
-                except Exception:
-                    pass
+    sid = sid or WEIGHT_SPREADSHEET_ID
+    sh = gc.open_by_key(sid)
 
     try:
-        ws = sh.worksheet(LOG_TAB)
+        return sh.worksheet(LOG_TAB)
     except gspread.exceptions.WorksheetNotFound:
-        ws = sh.add_worksheet(title=LOG_TAB, rows=5000, cols=len(HEADER))
-        ws.append_row(HEADER, value_input_option="RAW")
+        pass
+
+    # 무게 DB 보호: 무게 탭을 찾을 수 없는 상태에서 탭을 추가하면
+    # weight_db가 '첫 번째 탭을 무게 탭으로 쓰는 규칙'이 깨질 수 있으므로 만들지 않음
+    if sid == WEIGHT_SPREADSHEET_ID:
+        titles = [w.title for w in sh.worksheets()]
+        if WEIGHT_SHEET_NAME not in titles:
+            raise RuntimeError(f"무게 시트에 '{WEIGHT_SHEET_NAME}' 탭이 없어 로그 탭을 만들지 않았습니다.")
+    ws = sh.add_worksheet(title=LOG_TAB, rows=5000, cols=len(HEADER))
+    ws.append_row(HEADER, value_input_option="RAW")
     return ws
 
 
 def _creds_and_cfg():
     info = _secret("gcp_service_account")
-    if not info:
-        return None, "", []
-    return dict(info), str(_secret("usage_log_spreadsheet_id", "") or ""), sorted(admin_emails())
+    sid = str(_secret("usage_log_spreadsheet_id", "") or "")      # (선택) 다른 시트를 쓰고 싶을 때만
+    return (dict(info) if info else None), sid
 
 
-def _append(creds_info, sid, admins, row):
-    """로그 1행 추가. 실패해도 앱 동작에는 영향 없음."""
+def _append_local(row):
+    """서버 임시 파일에도 기록 (구글 시트 연결 실패 시 대비. 앱 재시작 시 사라질 수 있음)."""
+    try:
+        new = not os.path.exists(LOCAL_FILE)
+        with open(LOCAL_FILE, "a", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            if new:
+                w.writerow(HEADER)
+            w.writerow(row)
+    except Exception:
+        pass
+
+
+def _read_local() -> pd.DataFrame:
+    try:
+        if os.path.exists(LOCAL_FILE):
+            return pd.read_csv(LOCAL_FILE, dtype=str, encoding="utf-8").fillna("")
+    except Exception:
+        pass
+    return pd.DataFrame(columns=HEADER)
+
+
+def _append(creds_info, sid, row):
+    """로그 1행 추가 (임시 파일 + 구글 시트). 실패해도 앱 동작에는 영향 없음."""
+    with _lock:
+        _append_local(row)
+    if not creds_info:
+        return
     try:
         with _lock:
             ws = _ws_cache["ws"]
             if ws is None:
-                ws = _ws_cache["ws"] = _open_ws(creds_info, sid, admins)
+                ws = _ws_cache["ws"] = _open_ws(creds_info, sid)
             try:
                 ws.append_row(row, value_input_option="RAW")
             except Exception:
                 _ws_cache["ws"] = None            # 연결이 끊겼다면 한 번 재시도
-                ws = _ws_cache["ws"] = _open_ws(creds_info, sid, admins)
+                ws = _ws_cache["ws"] = _open_ws(creds_info, sid)
                 ws.append_row(row, value_input_option="RAW")
     except Exception:
         pass
@@ -173,16 +192,14 @@ def _append(creds_info, sid, admins, row):
 def log_event(feature: str, action: str, detail: str = ""):
     """누가(현재 로그인 사용자) / 언제 / 어떤 기능·동작을 했는지 한 줄 기록."""
     try:
-        creds_info, sid, admins = _creds_and_cfg()
-        if not creds_info:
-            return
+        creds_info, sid = _creds_and_cfg()
         row = [datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S"), current_user(),
                feature, action, detail]
         if _ASYNC:
-            threading.Thread(target=_append, args=(creds_info, sid, admins, row),
+            threading.Thread(target=_append, args=(creds_info, sid, row),
                              daemon=True).start()
         else:
-            _append(creds_info, sid, admins, row)
+            _append(creds_info, sid, row)
     except Exception:
         pass
 
@@ -241,16 +258,26 @@ def install_tracking():
 # 관리자 전용 조회 화면
 # ───────────────────────────────────────────────────
 @st.cache_data(ttl=30, show_spinner="로그 불러오는 중...")
-def _load_logs() -> pd.DataFrame:
-    creds_info, sid, admins = _creds_and_cfg()
-    if not creds_info:
-        raise RuntimeError("secrets에 gcp_service_account 설정이 없습니다.")
-    ws = _open_ws(creds_info, sid, admins)
-    df = pd.DataFrame(ws.get_all_records())
+def _load_logs():
+    """(로그 DataFrame, 안내 문구). 구글 시트를 읽을 수 없으면 서버 임시 기록으로 대체."""
+    creds_info, sid = _creds_and_cfg()
+    err = "secrets에 gcp_service_account 설정이 없습니다."
+    if creds_info:
+        try:
+            ws = _open_ws(creds_info, sid)
+            df = pd.DataFrame(ws.get_all_records())
+            for c in HEADER:
+                if c not in df.columns:
+                    df[c] = ""
+            return df[HEADER], ""
+        except Exception as e:
+            err = f"{type(e).__name__} {e}".strip()
+    df = _read_local()
     for c in HEADER:
         if c not in df.columns:
             df[c] = ""
-    return df[HEADER]
+    return df[HEADER], (f"⚠️ 구글 시트에 연결하지 못해 서버 임시 기록만 표시합니다 "
+                        f"(앱이 재시작되면 사라질 수 있음). 원인: {err}")
 
 
 def run_usage_log_page():
@@ -267,27 +294,9 @@ def run_usage_log_page():
     if st.button("🔄 새로고침", key="ul_refresh"):
         _load_logs.clear()
 
-    try:
-        df = _load_logs()
-    except Exception as e:
-        name = type(e).__name__
-        st.error(f"로그를 불러오지 못했습니다: {name} {e}".strip())
-        creds_info, sid, _ = _creds_and_cfg()
-        sa_email = (creds_info or {}).get("client_email", "(확인 불가)")
-        if name == "SpreadsheetNotFound":
-            st.caption(
-                "시트를 찾을 수 없습니다. 아래 두 가지를 확인해 주세요.\n\n"
-                f"① 시트 ID가 맞는지 (현재 ID: {sid or '미설정'}) — 주소의 /d/ 와 /edit 사이 값만 입력\n\n"
-                f"② 구글 시트 '공유'에 서비스 계정을 **편집자**로 추가했는지: {sa_email}"
-            )
-        elif "storage quota" in str(e) or "403" in str(e):
-            st.caption("서비스 계정은 파일을 새로 만들 수 없습니다. 직접 만든 시트의 ID를 "
-                       "secrets의 usage_log_spreadsheet_id에 넣고, 그 시트를 서비스 계정에 공유해 주세요.\n\n"
-                       f"서비스 계정: {sa_email}")
-        else:
-            st.caption(f"확인: ① secrets의 gcp_service_account ② usage_log_spreadsheet_id 시트가 "
-                       f"서비스 계정({sa_email})에 공유되어 있는지")
-        return
+    df, note = _load_logs()
+    if note:
+        st.warning(note)
 
     if df.empty:
         st.info("아직 기록된 로그가 없습니다.")
