@@ -115,7 +115,7 @@ def _insert_poka_rows(res: pd.DataFrame, df: pd.DataFrame, bonus_configs: list) 
 
 
 def _run_poka_flow(df: pd.DataFrame, box_limit_val: int = 15000):
-    """금액별 포카 추가 UI (여러 라운드 누적 → 최종 실행)."""
+    """금액별 포토카드 추가 UI (여러 라운드 누적 → 최종 실행)."""
     poka_step = st.session_state.get('gp_step', 1)
 
     if st.button("← 취소", key="gp_cancel"):
@@ -139,7 +139,7 @@ def _run_poka_flow(df: pd.DataFrame, box_limit_val: int = 15000):
     if poka_step == 1:
         if st.session_state.pop('gp_scroll', False):
             _scroll_top()
-        st.markdown(f"### 💰 금액별 포카 추가 — 라운드 {round_no} · 재고 선택")
+        st.markdown(f"### 💰 금액별 포토카드 추가 — 라운드 {round_no} · 재고 선택")
 
         _df_num = pd.DataFrame(df.to_dict('records'))
         _price = pd.to_numeric(_df_num['상품금액'], errors='coerce').fillna(0)
@@ -182,7 +182,7 @@ def _run_poka_flow(df: pd.DataFrame, box_limit_val: int = 15000):
     elif poka_step == 2:
         if st.session_state.pop('gp_scroll', False):
             _scroll_top()
-        st.markdown(f"### 💰 금액별 포카 추가 — 라운드 {round_no} · 설정")
+        st.markdown(f"### 💰 금액별 포토카드 추가 — 라운드 {round_no} · 설정")
 
         selected = list(st.session_state.get('gp_selected', []))
 
@@ -325,7 +325,7 @@ def _execute_poka(df: pd.DataFrame, configs: list, box_limit_val: int = 15000):
     st.session_state['gp_selected'] = []
     st.session_state.pop('gp_step', None)
     st.session_state['gen_view'] = 'main'
-    st.session_state['gen_flash'] = f"✅ 금액별 포카 추가 완료 (포카 {len(configs)}종 포함)!"
+    st.session_state['gen_flash'] = f"✅ 금액별 포토카드 추가 완료 (포카 {len(configs)}종 포함)!"
     st.rerun()
 
 
@@ -668,7 +668,7 @@ def _ar_remove(order):
 def _run_add_rows(df: pd.DataFrame, box_limit_val: int = 15000):
     if st.session_state.pop('gp_scroll', False):
         _scroll_top()
-    st.markdown("### 📋 주문번호별 행 추가")
+    st.markdown("### 📋 당첨자 상품 추가")
 
     if st.button("← 취소", key="ar_cancel"):
         st.session_state['gen_view'] = 'main'
@@ -749,7 +749,7 @@ def _run_add_rows(df: pd.DataFrame, box_limit_val: int = 15000):
             s = _rebuild_general(df, box_limit_val)
             _dd = f", 품주번호 중복 {s['dedup']}건에 번호 추가" if s and s.get('dedup') else ""
             st.session_state['gen_flash'] = (
-                f"✅ 주문번호별 행 추가 완료 — 국내 {s['국내']}행, 해외 {s['해외']}행 "
+                f"✅ 당첨자 상품 추가 완료 — 국내 {s['국내']}행, 해외 {s['해외']}행 "
                 f"(총 수량 {s['qty']}){_dd}"
             )
             ok = True
@@ -880,19 +880,28 @@ def run_md_general():
                     _rebuild_general(df, 15000)
                     st.success("GENERAL 변환 처리 완료! 아래에서 추가 작업을 선택할 수 있습니다.")
 
-                # ② 상품 나누기 이후: 금액별 포카 추가 / 주문번호별 행 추가 (먼저 한 작업은 완료 후 버튼 숨김)
+                # ② 상품 나누기 이후: 금액별 포토카드 추가 / 당첨자 상품 추가 (먼저 한 작업은 완료 후 버튼 숨김)
                 if st.session_state.get('gen_divided'):
                     done_p = st.session_state.get('gen_poka_cfgs') is not None
                     done_a = st.session_state.get('gen_add_op') is not None
+
+                    # 원본 시트 다운로드 (추가 작업 위에 배치)
+                    if 'fs_buf_all' in st.session_state:
+                        today = datetime.datetime.now().strftime("%y%m%d")
+                        st.download_button("▶ 원본 시트 다운로드",
+                            st.session_state['fs_buf_all'],
+                            file_name=f"일반상품_{today}_원본.xlsx",
+                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            key="gen_dl_all")
                     st.markdown("---")
                     if done_p and done_a:
-                        st.info("금액별 포카 추가와 주문번호별 행 추가가 모두 완료되었습니다. 아래에서 다운로드하세요.")
+                        st.info("금액별 포토카드 추가와 당첨자 상품 추가가 모두 완료되었습니다. 위의 '원본 시트 다운로드' 버튼으로 받으세요.")
                     else:
                         st.markdown("##### ➕ 추가 작업")
                         c_p, c_a = st.columns(2)
                         if not done_p:
                             with c_p:
-                                if st.button("💰 금액별 포카 추가", key="gen_go_poka"):
+                                if st.button("💰 금액별 포토카드 추가", key="gen_go_poka"):
                                     st.session_state['gen_view'] = 'poka'
                                     st.session_state['gp_step'] = 1
                                     st.session_state['gp_configs'] = []
@@ -901,26 +910,11 @@ def run_md_general():
                                     st.rerun()
                         if not done_a:
                             with (c_a if not done_p else c_p):
-                                if st.button("📋 주문번호별 행 추가", key="gen_go_add"):
+                                if st.button("📋 당첨자 상품 추가", key="gen_go_add"):
                                     st.session_state['gen_view'] = 'add'
                                     st.session_state['ar_sel'] = {}
                                     st.session_state['gp_scroll'] = True
                                     st.rerun()
-
-        if 'fs_buf_all' in st.session_state:
-            today = datetime.datetime.now().strftime("%y%m%d")
-            st.download_button("▶ 원본 시트 다운로드",
-                st.session_state['fs_buf_all'],
-                file_name=f"일반상품_{today}_원본.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-            st.download_button("▶ 국내 시트만 다운로드",
-                st.session_state['fs_buf_dom'],
-                file_name=f"일반상품_{today}_국내.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-            st.download_button("▶ 해외 시트만 다운로드",
-                st.session_state['fs_buf_int'],
-                file_name=f"일반상품_{today}_해외.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
 
     elif st.session_state.step == 2:
