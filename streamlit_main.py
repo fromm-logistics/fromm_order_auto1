@@ -1,5 +1,6 @@
 # streamlit_main.py
 import streamlit as st
+import streamlit.components.v1 as components
 from album_copy_nnnnnnn_copy import run_album
 from md_main import run_md_main, run_md_fs_page, run_md_ss_page, run_md_general_page
 from invoice_main import run_invoice_main
@@ -136,6 +137,34 @@ if st.session_state.page == 'main':
 </div>
 """, unsafe_allow_html=True)
         st.button("📈  사용 로그", on_click=to_usage_log, width='stretch')
+
+    # 상단 FROMM 로고를 클릭하면 사용 로그 화면으로 이동 (숨겨진 버튼을 JS가 대신 클릭)
+    # ※ 화면 안에서 관리자 여부를 다시 확인하므로, 관리자가 아니면 내용은 볼 수 없음
+    st.markdown(
+        '<style>.element-container:has(#ul-open-anchor)+.element-container{display:none!important}'
+        '.fromm-logo-mark{cursor:pointer}</style><div id="ul-open-anchor"></div>',
+        unsafe_allow_html=True,
+    )
+    st.button("OPEN_USAGE_LOG", on_click=to_usage_log, key="ul_open_hidden")
+    components.html(
+        '<script>'
+        '(function(){'
+        'var doc=window.parent.document;'
+        'if(doc._ulWired){return;}'
+        'doc._ulWired=true;'
+        'doc.addEventListener("click",function(e){'
+        'var el=e.target&&e.target.closest?e.target.closest(".fromm-logo-mark"):null;'
+        'if(!el){return;}'
+        'var btns=doc.querySelectorAll("button");'
+        'for(var i=0;i<btns.length;i++){'
+        'var t=btns[i].innerText||btns[i].textContent||"";'
+        'if(t.indexOf("OPEN_USAGE_LOG")!==-1){btns[i].click();return;}'
+        '}},true);'
+        '})()'
+        '</script>',
+        height=0,
+        scrolling=False,
+    )
 
 # 2. 송장
 elif st.session_state.page == 'invoice_main':
