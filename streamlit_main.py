@@ -6,6 +6,7 @@ from invoice_main import run_invoice_main
 from photocard_main import run_photocard_main
 from logistics_simulator import run_logistics_simulator
 from supplies_main import run_supplies_main
+from usage_log import install_tracking, log_page_view, is_admin, run_usage_log_page
 
 # 페이지 상태 초기화 (메인에서만!)
 if 'page' not in st.session_state:
@@ -17,6 +18,10 @@ if 'invoice_courier' not in st.session_state:
     st.session_state.invoice_courier = None
 if 'invoice_region' not in st.session_state:
     st.session_state.invoice_region = None
+
+# --- 사용 로그: 버튼/다운로드 클릭 자동 기록 + 화면(기능) 진입 기록 ---
+install_tracking()
+log_page_view(st.session_state.page)
 
 # --- 페이지 이동용 콜백 함수들 ---
 def to_album():
@@ -38,6 +43,9 @@ def to_logistics_simulator():
 
 def to_supplies():
     st.session_state.page = 'supplies'
+
+def to_usage_log():
+    st.session_state.page = 'usage_log'
 
 # --- 화면 라우팅 처리 ---
 
@@ -118,6 +126,17 @@ if st.session_state.page == 'main':
 
     st.button("📦  부자재 관리", on_click=to_supplies, width='stretch')
 
+    # 관리자(secrets의 admin_emails)에게만 보이는 메뉴
+    if is_admin():
+        st.markdown("""
+<div class="fromm-section-gap"></div>
+<div class="fromm-section-header">
+    <span class="fromm-section-label">관리자</span>
+    <span class="fromm-section-line"></span>
+</div>
+""", unsafe_allow_html=True)
+        st.button("📈  사용 로그", on_click=to_usage_log, width='stretch')
+
 # 2. 송장
 elif st.session_state.page == 'invoice_main':
     run_invoice_main()
@@ -146,3 +165,7 @@ elif st.session_state.page == 'logistics_simulator':
 
 elif st.session_state.page == 'supplies':
     run_supplies_main()
+
+# 4. 사용 로그 (관리자 전용 — 화면 내부에서도 관리자 여부를 다시 확인)
+elif st.session_state.page == 'usage_log':
+    run_usage_log_page()
