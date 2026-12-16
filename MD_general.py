@@ -10,6 +10,35 @@ from openpyxl import load_workbook
 from openpyxl.styles import PatternFill
 
 
+def _dedupe_ids(values):
+    """
+    '판매사 품주번호' 중복 제거: 먼저 나온 값은 그대로 두고, 중복된 값은 -1, -2 ... 를 붙임.
+    새로 만든 값이 다른 기존 값과 겹치지 않도록 검사. 빈 값은 건드리지 않음.
+    """
+    vals = list(values)
+    all_vals = {str(v) for v in vals if not (pd.isna(v) or str(v).strip() == '')}
+    used, out, cnt = set(), [], {}
+    for v in vals:
+        if pd.isna(v) or str(v).strip() == '':
+            out.append(v)
+            continue
+        s = str(v)
+        if s not in used:
+            used.add(s)
+            out.append(s)
+            continue
+        n = cnt.get(s, 0)
+        while True:
+            n += 1
+            cand = f"{s}-{n}"
+            if cand not in used and cand not in all_vals:
+                break
+        cnt[s] = n
+        used.add(cand)
+        out.append(cand)
+    return out
+
+
 # ───────────────────────────────────────────────────
 # 금액별 포카 — 공통 헬퍼
 # ───────────────────────────────────────────────────
@@ -315,7 +344,8 @@ def _process_general(df: pd.DataFrame, weight_map: dict, box_limit: int, bonus_c
     m_div = m & (res['상품금액'] > 1)
     res.loc[m_div, '상품금액'] = res.loc[m_div, '상품금액'] / 1000
     res['실결제금액'] = res['수량']*res['상품금액']
-    cols = list(res.columns)
+    # 실결제금액 열이 중복 생성되지 않도록, 기존 위치를 빼고 상품금액 바로 뒤에 한 번만 배치
+    cols = [c for c in res.columns if c != '실결제금액']
     cols.insert(cols.index('상품금액')+1, '실결제금액')
     res = res[cols]
 
@@ -390,15 +420,7 @@ def _process_general(df: pd.DataFrame, weight_map: dict, box_limit: int, bonus_c
         return f"{r['id']}-{str(r.get('배송비묶음',''))[:3]}-{i+1}"
 
     intl['판매사 품주번호'] = [gen(row,idx) for idx,row in intl.iterrows()]
-    seen={}
-    def uniquify(vals):
-        out=[]
-        for v in vals:
-            if v in seen: seen[v]+=1; out.append(f"{v}-{seen[v]}")
-            else: seen[v]=0; out.append(v)
-        return out
-
-    intl['판매사 품주번호'] = uniquify(intl['판매사 품주번호'])
+    intl['판매사 품주번호'] = _dedupe_ids(intl['판매사 품주번호'])
 
     # 7-1) 금액별 포카 실행 시: 원본/국내/해외를 주문일시(B열) → 주문번호(C열) 오름차순 정렬
     if bonus_configs:
@@ -410,6 +432,11 @@ def _process_general(df: pd.DataFrame, weight_map: dict, box_limit: int, bonus_c
         df   = _sort_bc(df)
         dom  = _sort_bc(dom)
         intl = _sort_bc(intl)
+
+    # 7-2) 최종 정리: 실결제금액 = 수량 × 상품금액 (기존 열 재계산), 해외 판매사 품주번호 중복 최종 검토
+    for _d in (dom, intl):
+        _d['실결제금액'] = pd.to_numeric(_d['수량'], errors='coerce') * pd.to_numeric(_d['상품금액'], errors='coerce')
+    intl['판매사 품주번호'] = _dedupe_ids(intl['판매사 품주번호'])
 
     # 8) Excel 쓰기 & 하이라이트
     buf_all = io.BytesIO()
@@ -494,7 +521,15 @@ def _apply_add_rows(xlsx_bytes: bytes, selection: dict, code: str, pname: str,
         if sheet not in wb.sheetnames:
             continue
         ws = wb[sheet]
-        headers = {str(c.value).strip(): c.column for c in ws[1] if c.value is not None}
+        headers = {}
+        amt_cols = []   # '실결제금액' 열 (예전 파일에 중복돼 있어도 모두 같은 값으로 채움)
+        for c in ws[1]:
+            if c.value is None:
+                continue
+            name = str(c.value).strip()
+            headers.setdefault(name, c.column)
+            if name == '실결제금액':
+                amt_cols.append(c.column)
         need = ['주문번호', '재고코드', '상품명', '옵션명', '재고명', '수량', '상품금액', '실결제금액']
         miss = [c for c in need if c not in headers]
         if miss:
@@ -531,7 +566,8 @@ def _apply_add_rows(xlsx_bytes: bytes, selection: dict, code: str, pname: str,
             ws.cell(pos, headers['재고명']).value = str(jname)
             ws.cell(pos, headers['수량']).value = qty
             ws.cell(pos, headers['상품금액']).value = 1
-            ws.cell(pos, headers['실결제금액']).value = qty * 1
+            for ac in amt_cols:
+                ws.cell(pos, ac).value = qty * 1     # 실결제금액 = 수량 × 상품금액(1)
 
             if sheet == '해외' and '판매사 품주번호' in headers:
                 cur = ws.cell(src_r, headers['판매사 품주번호']).value
@@ -542,6 +578,20 @@ def _apply_add_rows(xlsx_bytes: bytes, selection: dict, code: str, pname: str,
 
             summary[sheet] += 1
             summary['qty'] += qty
+
+    # 마지막 작업: 해외 시트 '판매사 품주번호' 중복 최종 검토 (중복이면 -1, -2 ... 추가)
+    summary['dedup'] = 0
+    if '해외' in wb.sheetnames:
+        wsi = wb['해외']
+        hi = {str(c.value).strip(): c.column for c in wsi[1] if c.value is not None}
+        if '판매사 품주번호' in hi:
+            rng = list(range(2, wsi.max_row + 1))
+            old = [wsi.cell(r, hi['판매사 품주번호']).value for r in rng]
+            new = _dedupe_ids(old)
+            for r, o, n in zip(rng, old, new):
+                if o is not None and str(o) != str(n):
+                    wsi.cell(r, hi['판매사 품주번호']).value = n
+                    summary['dedup'] += 1
 
     # 재고_값 시트가 있으면 추가 수량 반영
     if '재고_값' in wb.sheetnames and summary['qty'] > 0:
@@ -658,7 +708,8 @@ def _run_add_rows():
 
     if 'ar_result' in st.session_state:
         s = st.session_state['ar_summary']
-        st.success(f"행 추가 완료 — 국내 {s['국내']}행, 해외 {s['해외']}행 (총 수량 {s['qty']})")
+        _dd = f", 품주번호 중복 {s['dedup']}건에 번호 추가" if s.get('dedup') else ""
+        st.success(f"행 추가 완료 — 국내 {s['국내']}행, 해외 {s['해외']}행 (총 수량 {s['qty']}){_dd}")
         today = datetime.datetime.now().strftime("%y%m%d")
         st.download_button("▶ 결과 다운로드", st.session_state['ar_result'],
                            file_name=f"일반상품_{today}_행추가.xlsx",
