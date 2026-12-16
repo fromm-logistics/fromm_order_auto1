@@ -688,6 +688,13 @@ def _ar_remove(order):
     st.session_state.pop(f"ar_qty_{order}", None)
 
 
+def _ar_clear_all():
+    sel = st.session_state.setdefault('ar_sel', {})
+    for o in list(sel):
+        st.session_state.pop(f"ar_qty_{o}", None)
+    sel.clear()
+
+
 def _run_add_rows(df: pd.DataFrame, box_limit_val: int = 15000):
     if st.session_state.pop('gp_scroll', False):
         _scroll_top()
@@ -803,6 +810,8 @@ def _run_add_rows(df: pd.DataFrame, box_limit_val: int = 15000):
     st.markdown(f"##### ✅ 선택된 주문번호 ({len(sel)}개)")
     if not sel:
         st.caption("위 목록에서 체크하면 여기에 표시됩니다.")
+    else:
+        st.button("🗑 전체 삭제", key="ar_clear_all", on_click=_ar_clear_all)
     for o in list(sel):
         c1, c2, c3 = st.columns([1, 6, 3])
         c1.button("✕", key=f"ar_rm_{o}", on_click=_ar_remove, args=(o,))
