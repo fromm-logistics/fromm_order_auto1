@@ -298,8 +298,11 @@ def _rebuild_general(df: pd.DataFrame, box_limit_val: int = 15000):
     """
     weights = st.session_state.get('fs_custom_weights', {})
     cfgs = st.session_state.get('gen_poka_cfgs')
+    flags = st.session_state.get('gen_special_flags', {})
+    special_set = {p for p, f in flags.items() if f}
     buf_all, buf_dom, buf_int = _process_general(
-        df, weights, box_limit=box_limit_val, bonus_configs=(cfgs or None)
+        df, weights, box_limit=box_limit_val, bonus_configs=(cfgs or None),
+        special_set=special_set
     )
     all_b, dom_b, int_b = buf_all.getvalue(), buf_dom.getvalue(), buf_int.getvalue()
 
@@ -330,7 +333,10 @@ def _execute_poka(df: pd.DataFrame, configs: list, box_limit_val: int = 15000):
 
 
 # 가격 예측 및 카테고리 설정
-def _process_general(df: pd.DataFrame, weight_map: dict, box_limit: int, bonus_configs: list = None):
+def _process_general(df: pd.DataFrame, weight_map: dict, box_limit: int,
+                     bonus_configs: list = None, special_set: set = None):
+    if special_set is None:
+        special_set = set()
     df = df.copy()
     df['수량'] = pd.to_numeric(df['수량'], errors='coerce').fillna(0).astype(int)  # ← 추가
 
@@ -338,9 +344,14 @@ def _process_general(df: pd.DataFrame, weight_map: dict, box_limit: int, bonus_c
         total_weight = 0
         order_suffix = 1
         result_rows = []
+        special_rows = []
 
         for index, row in group.iterrows():
             product_name = row['상품명']
+            # 특전 상품: 무게 계산(박스 분할)에서 제외하고, 모두 '-1' 주문번호에 넣음
+            if product_name in special_set:
+                special_rows.append(row.copy())
+                continue
             weight = weight_map.get(product_name, 0)
             qty = int(row['수량'])
 
@@ -361,6 +372,12 @@ def _process_general(df: pd.DataFrame, weight_map: dict, box_limit: int, bonus_c
 
                 total_weight += can_pack * weight
                 qty -= can_pack
+
+        # 특전 → 항상 '-1' 주문번호
+        for row in special_rows:
+            new_row = row.copy()
+            new_row['주문번호'] = f"{row['주문번호']}-1"
+            result_rows.append(new_row)
 
         return result_rows
 
@@ -861,6 +878,42 @@ def run_md_general():
 
             st.session_state["fs_custom_weights"] = new_weights
             st.success("✅ 모든 무게 정보가 저장되었습니다.")
+
+            # ── 특전 상품 설정: 상품금액(X열)이 0인 상품이 있을 때만 표시 ──
+            _price0 = pd.to_numeric(df['상품금액'], errors='coerce').fillna(-1)
+            special_names = sorted(df.loc[_price0 == 0, '상품명'].dropna().unique())
+            new_special = {}
+            if special_names:
+                saved_special = st.session_state.get("gen_special_flags", {})
+                st.markdown("### 🎁 특전 상품 설정")
+                st.caption("특전으로 지정한 상품은 무게 계산에서 제외되며, 모두 '-1' 주문번호에 들어갑니다.")
+
+                def _gen_toggle_all():
+                    val = st.session_state["gsp_master"]
+                    for p in special_names:
+                        st.session_state[f"gsp_{p}"] = val
+
+                _, col_master = st.columns([4, 1])
+                with col_master:
+                    st.toggle("전체 특전", key="gsp_master", on_change=_gen_toggle_all)
+                st.markdown('<hr style="margin:4px 0;border:none;border-top:2px solid #555;">',
+                            unsafe_allow_html=True)
+
+                for prod in special_names:
+                    cur = st.session_state.get(f"gsp_{prod}", saved_special.get(prod, False))
+                    c_name, c_toggle = st.columns([4, 1])
+                    with c_name:
+                        st.markdown(f"**{prod}**")
+                    with c_toggle:
+                        cur = st.toggle("특전", value=cur, key=f"gsp_{prod}")
+                    new_special[prod] = cur
+                    st.markdown('<hr style="margin:2px 0;border:none;border-top:1px solid #333;">',
+                                unsafe_allow_html=True)
+
+                n_sp = sum(1 for v in new_special.values() if v)
+                if n_sp:
+                    st.info(f"📌 특전 상품 {n_sp}개 — 각 주문의 '-1' 주문번호에 들어갑니다.")
+            st.session_state["gen_special_flags"] = new_special
 
         if df is not None:
             view = st.session_state.get('gen_view', 'main')
