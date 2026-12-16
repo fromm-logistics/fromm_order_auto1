@@ -677,6 +677,12 @@ def _ar_toggle(order):
         st.session_state.pop(f"ar_qty_{order}", None)
 
 
+def _ar_select_many(orders_list):
+    sel = st.session_state.setdefault('ar_sel', {})
+    for o in orders_list:
+        sel.setdefault(o, 1)
+
+
 def _ar_remove(order):
     st.session_state.setdefault('ar_sel', {}).pop(order, None)
     st.session_state.pop(f"ar_qty_{order}", None)
@@ -724,6 +730,35 @@ def _run_add_rows(df: pd.DataFrame, box_limit_val: int = 15000):
                               placeholder="주문번호 일부를 입력하고 Enter") or ""
         qs = str(q).strip().lower()
         shown = [o for o in orders if qs in o.lower()] if qs else orders
+
+        # 여러 주문번호 한 번에 찾기 (줄바꿈/공백/쉼표로 구분)
+        bulk = st.text_area("📋 주문번호 여러 개 찾기 (한 줄에 하나씩)", key="ar_bulk", height=120,
+                            placeholder="0000000000000_000000\n1111111111111_111111\n2222222222222_222222")
+        tokens = []
+        for t in re.split(r"[\s,;]+", str(bulk)):
+            t = t.strip().lower()
+            if t and t not in tokens:
+                tokens.append(t)
+        bulk_matched = []
+        if tokens:
+            not_found = []
+            for t in tokens:
+                # 입력한 텍스트를 포함하는 주문번호를 모두 찾음 (예: 1111111111111_111111 → ...-1, ...-2)
+                hit = [o for o in orders if t in o.lower()]
+                if hit:
+                    bulk_matched.extend(h for h in hit if h not in bulk_matched)
+                else:
+                    not_found.append(t)
+            hit_set = set(bulk_matched)
+            shown = [o for o in shown if o in hit_set]
+            st.caption(f"입력 {len(tokens)}개 → 찾은 주문번호 {len(bulk_matched)}개"
+                       + (f" · 못 찾음 {len(not_found)}개" if not_found else ""))
+            if not_found:
+                st.warning("찾지 못한 주문번호: " + ", ".join(not_found[:20])
+                           + (" …" if len(not_found) > 20 else ""))
+            if bulk_matched:
+                st.button(f"☑ 찾은 {len(bulk_matched)}개 모두 선택", key="ar_sel_all",
+                          on_click=_ar_select_many, args=(list(bulk_matched),))
         st.caption(f"전체 {len(orders)}개 중 {len(shown)}개 표시")
         LIMIT = 300
         with st.container(height=320):
