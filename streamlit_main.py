@@ -7,7 +7,7 @@ from invoice_main import run_invoice_main
 from photocard_main import run_photocard_main
 from logistics_simulator import run_logistics_simulator
 from supplies_main import run_supplies_main
-from usage_log import install_tracking, log_page_view, is_admin, run_usage_log_page
+from usage_log import install_tracking, log_page_view, run_usage_log_page
 
 # 페이지 상태 초기화 (메인에서만!)
 if 'page' not in st.session_state:
@@ -127,19 +127,8 @@ if st.session_state.page == 'main':
 
     st.button("📦  부자재 관리", on_click=to_supplies, width='stretch')
 
-    # 관리자(secrets의 admin_emails)에게만 보이는 메뉴
-    if is_admin():
-        st.markdown("""
-<div class="fromm-section-gap"></div>
-<div class="fromm-section-header">
-    <span class="fromm-section-label">관리자</span>
-    <span class="fromm-section-line"></span>
-</div>
-""", unsafe_allow_html=True)
-        st.button("📈  사용 로그", on_click=to_usage_log, width='stretch')
-
     # 상단 FROMM 로고를 클릭하면 사용 로그 화면으로 이동 (숨겨진 버튼을 JS가 대신 클릭)
-    # ※ 화면 안에서 관리자 여부를 다시 확인하므로, 관리자가 아니면 내용은 볼 수 없음
+    # ※ 사용 로그 화면에서 비밀번호(secrets의 admin_password)를 입력해야 내용이 보임
     st.markdown(
         '<style>.element-container:has(#ul-open-anchor)+.element-container{display:none!important}'
         '.fromm-logo-mark{cursor:pointer}</style><div id="ul-open-anchor"></div>',
