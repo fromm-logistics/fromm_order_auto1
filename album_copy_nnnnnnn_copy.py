@@ -10,6 +10,35 @@ from collections import defaultdict, Counter
 from random import randint
 from collections import Counter
 
+def _dedupe_ids(values):
+    """
+    '판매사 품주번호' 중복 제거: 먼저 나온 값은 그대로 두고, 중복된 값은 -1, -2 ... 를 붙임.
+    새로 만든 값이 다른 기존 값과 겹치지 않도록 검사. 빈 값은 건드리지 않음.
+    """
+    vals = list(values)
+    all_vals = {str(v) for v in vals if not (pd.isna(v) or str(v).strip() == '')}
+    used, out, cnt = set(), [], {}
+    for v in vals:
+        if pd.isna(v) or str(v).strip() == '':
+            out.append(v)
+            continue
+        s = str(v)
+        if s not in used:
+            used.add(s)
+            out.append(s)
+            continue
+        n = cnt.get(s, 0)
+        while True:
+            n += 1
+            cand = f"{s}-{n}"
+            if cand not in used and cand not in all_vals:
+                break
+        cnt[s] = n
+        used.add(cand)
+        out.append(cand)
+    return out
+
+
 def to_main():
     st.session_state.page = "main"
 
@@ -369,6 +398,7 @@ def run_album():
                 return f"{row['id']}-{shipping_code}-{index + 1}"
 
             df_int['판매사 품주번호'] = [generate_item_code(r, i) for i, r in df_int.iterrows()]
+            df_int['판매사 품주번호'] = _dedupe_ids(df_int['판매사 품주번호'])  # 중복 최종 검토
 
             inv = df_full.groupby('상품명', as_index=False)['수량'].sum().rename(columns={'상품명': '이름', '수량': '갯수'})
 
@@ -483,6 +513,8 @@ def run_album():
                 # 최종 합본 정렬
                 dom_all = dom_all.sort_values(by=["주문번호", "id"]).reset_index(drop=True)
                 intl_all = intl_all.sort_values(by=["주문번호", "id"]).reset_index(drop=True)
+                if "판매사 품주번호" in intl_all.columns:   # 마지막 작업: 해외 품주번호 중복 최종 검토
+                    intl_all["판매사 품주번호"] = _dedupe_ids(intl_all["판매사 품주번호"])
                 add_dom = add_dom.sort_values(by=["주문번호", "id"]).reset_index(drop=True)
                 add_intl = add_intl.sort_values(by=["주문번호", "id"]).reset_index(drop=True)
 
