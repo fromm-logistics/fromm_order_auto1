@@ -732,6 +732,28 @@ def _run_add_rows(df: pd.DataFrame, box_limit_val: int = 15000):
         shown = [o for o in orders if qs in o.lower()] if qs else orders
 
         # 여러 주문번호 한 번에 찾기 (줄바꿈/공백/쉼표로 구분)
+        # xlsx(헤더 없음, A열에 주문번호)를 올리면 아래 텍스트박스에 채워 넣음
+        up_xlsx = st.file_uploader("📄 주문번호 xlsx 업로드 (1행 헤더 없음, A열에 주문번호)",
+                                   type=["xlsx"], key="ar_bulk_file")
+        if up_xlsx is not None:
+            _sig = (up_xlsx.name, up_xlsx.size)
+            if st.session_state.get("ar_bulk_file_sig") != _sig:
+                try:
+                    _xdf = pd.read_excel(up_xlsx, header=None, usecols=[0], dtype=str)
+                    _vals = [str(v).strip() for v in _xdf.iloc[:, 0].dropna()]
+                    _vals = [v for v in _vals if v and v.lower() != "nan"]
+                    st.session_state["ar_bulk"] = "\n".join(_vals)
+                    st.session_state["ar_bulk_file_sig"] = _sig
+                    st.session_state["ar_bulk_file_msg"] = f"✅ {up_xlsx.name}: 주문번호 {len(_vals)}개를 불러왔습니다."
+                except Exception as e:
+                    st.session_state["ar_bulk_file_sig"] = _sig
+                    st.session_state["ar_bulk_file_msg"] = f"❌ 파일을 읽지 못했습니다: {e}"
+            _m = st.session_state.get("ar_bulk_file_msg")
+            if _m:
+                (st.success if _m.startswith("✅") else st.error)(_m)
+        else:
+            st.session_state.pop("ar_bulk_file_sig", None)
+
         bulk = st.text_area("📋 주문번호 여러 개 찾기 (한 줄에 하나씩)", key="ar_bulk", height=120,
                             placeholder="0000000000000_000000\n1111111111111_111111\n2222222222222_222222")
         tokens = []
