@@ -231,6 +231,16 @@ def run_usage_log_page():
     # 주소창에 page=usage_log 를 직접 입력해 들어와도 관리자가 아니면 차단
     if not is_admin():
         st.error("🔒 관리자만 볼 수 있는 화면입니다.")
+        me = current_user()
+        st.caption(f"현재 인식된 로그인 이메일: {me}")
+        if not admin_emails():
+            st.caption("secrets에 admin_emails 설정이 없거나 읽을 수 없습니다. "
+                       "(다른 [섹션] 아래가 아니라 맨 위에 입력해야 합니다)")
+        elif me == "(알 수 없음)":
+            st.caption("로그인 이메일을 가져오지 못했습니다. 앱이 '특정 사용자만 보기'로 공개 설정되어 있는지, "
+                       "Streamlit 버전이 최신인지 확인해 주세요.")
+        else:
+            st.caption("위 이메일이 secrets의 admin_emails에 있는 주소와 같아야 합니다.")
         return
 
     if st.button("🔄 새로고침", key="ul_refresh"):
