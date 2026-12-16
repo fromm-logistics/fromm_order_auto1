@@ -2,9 +2,11 @@
 # 사용 로그 기록(누가 / 언제 / 어떤 기능) + 관리자 전용 조회 화면
 #
 # [필요 설정 — Streamlit Cloud > Settings > Secrets]
-#   admin_emails = ["관리자이메일@gmail.com"]          # 로그 화면을 볼 수 있는 사람 (필수)
+#   admin_password = "원하는비밀번호"                    # 사용 로그 화면 비밀번호 (필수, 맨 위에 입력)
+#   admin_emails = ["내이메일@gmail.com"]               # (선택) 자동 생성된 로그 시트를 구글 드라이브에서도 열람할 사람
 #   usage_log_spreadsheet_id = "구글시트 ID"            # (선택) 지정하지 않으면 'FROMM 사용로그' 시트를 자동 생성
 #   [gcp_service_account] ...                          # 기존 무게 DB에서 쓰던 서비스 계정 그대로 사용
+import hmac
 import threading
 from datetime import datetime, timedelta, timezone
 
@@ -65,6 +67,7 @@ def _secret(name, default=None):
 
 
 def admin_emails() -> set:
+    """(선택) 자동 생성되는 로그 시트를 구글 드라이브에서도 직접 열람할 사람. 화면 접근과는 무관."""
     v = _secret("admin_emails", [])
     if isinstance(v, str):
         v = [v]
@@ -75,7 +78,34 @@ def admin_emails() -> set:
 
 
 def is_admin() -> bool:
-    return current_user() in admin_emails()
+    """사용 로그 화면: 비밀번호를 맞게 입력한 세션만 True."""
+    return bool(st.session_state.get("ul_auth"))
+
+
+def _password_gate() -> bool:
+    """비밀번호 입력 화면. 통과하면 True."""
+    if is_admin():
+        return True
+    pw = str(_secret("admin_password", "") or "")
+    if not pw:
+        st.error("관리자 비밀번호가 설정되어 있지 않습니다. (secrets에 admin_password 추가 필요)")
+        return False
+    fails = st.session_state.get("ul_fail", 0)
+    if fails >= 5:
+        st.error("비밀번호를 5회 틀렸습니다. 페이지를 새로고침한 뒤 다시 시도해 주세요.")
+        return False
+    with st.form("ul_login"):
+        entered = st.text_input("관리자 비밀번호", type="password")
+        ok = st.form_submit_button("확인")
+    if ok:
+        if hmac.compare_digest(entered.encode("utf-8"), pw.encode("utf-8")):
+            st.session_state["ul_auth"] = True
+            st.session_state["ul_fail"] = 0
+            st.rerun()
+        else:
+            st.session_state["ul_fail"] = fails + 1
+            st.error(f"비밀번호가 올바르지 않습니다. ({fails + 1}/5)")
+    return False
 
 
 # ───────────────────────────────────────────────────
@@ -228,20 +258,11 @@ def run_usage_log_page():
               on_click=lambda: st.session_state.update(page="main"))
     st.title("📈 사용 로그")
 
-    # 주소창에 page=usage_log 를 직접 입력해 들어와도 관리자가 아니면 차단
-    if not is_admin():
-        st.error("🔒 관리자만 볼 수 있는 화면입니다.")
-        me = current_user()
-        st.caption(f"현재 인식된 로그인 이메일: {me}")
-        if not admin_emails():
-            st.caption("secrets에 admin_emails 설정이 없거나 읽을 수 없습니다. "
-                       "(다른 [섹션] 아래가 아니라 맨 위에 입력해야 합니다)")
-        elif me == "(알 수 없음)":
-            st.caption("로그인 이메일을 가져오지 못했습니다. 앱이 '특정 사용자만 보기'로 공개 설정되어 있는지, "
-                       "Streamlit 버전이 최신인지 확인해 주세요.")
-        else:
-            st.caption("위 이메일이 secrets의 admin_emails에 있는 주소와 같아야 합니다.")
+    # 비밀번호를 맞게 입력해야 내용 표시 (주소창에 page=usage_log 를 직접 입력해도 동일)
+    if not _password_gate():
         return
+    st.button("🔒 잠그기", key="ul_logout",
+              on_click=lambda: st.session_state.update(ul_auth=False))
 
     if st.button("🔄 새로고침", key="ul_refresh"):
         _load_logs.clear()
