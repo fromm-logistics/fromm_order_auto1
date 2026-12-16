@@ -119,7 +119,7 @@ def _run_poka_flow(df: pd.DataFrame, box_limit_val: int = 15000):
     poka_step = st.session_state.get('gp_step', 1)
 
     if st.button("← 취소", key="gp_cancel"):
-        st.session_state['gp_mode'] = False
+        st.session_state['gen_view'] = 'main'
         st.session_state['gp_configs'] = []
         st.session_state['gp_selected'] = []
         st.session_state.pop('gp_step', None)
@@ -280,18 +280,53 @@ def _run_poka_flow(df: pd.DataFrame, box_limit_val: int = 15000):
                 _execute_poka(df, configs, box_limit_val)
 
 
-def _execute_poka(df: pd.DataFrame, configs: list, box_limit_val: int):
+def _keep_sheets(xlsx_bytes: bytes, keep: list) -> bytes:
+    """지정한 시트만 남긴 xlsx 바이트 반환 (서식 유지)."""
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    for n in list(wb.sheetnames):
+        if n not in keep:
+            del wb[n]
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
+def _rebuild_general(df: pd.DataFrame, box_limit_val: int = 15000):
+    """
+    저장된 작업 내역(포카 설정 / 행 추가 설정)을 기준으로 결과 파일을 처음부터 다시 생성.
+    → 작업 순서(포카 먼저/행 추가 먼저)와 상관없이 최종 결과가 동일.
+    """
     weights = st.session_state.get('fs_custom_weights', {})
+    cfgs = st.session_state.get('gen_poka_cfgs')
     buf_all, buf_dom, buf_int = _process_general(
-        df, weights, box_limit=box_limit_val, bonus_configs=configs
+        df, weights, box_limit=box_limit_val, bonus_configs=(cfgs or None)
     )
-    st.session_state['fs_buf_all'] = buf_all.getvalue()
-    st.session_state['fs_buf_dom'] = buf_dom.getvalue()
-    st.session_state['fs_buf_int'] = buf_int.getvalue()
+    all_b, dom_b, int_b = buf_all.getvalue(), buf_dom.getvalue(), buf_int.getvalue()
+
+    summ = None
+    op = st.session_state.get('gen_add_op')
+    if op and all_b:
+        all_b, summ = _apply_add_rows(all_b, op['selection'], op['code'], op['pname'],
+                                      op['option'], op['jname'])
+        dom_b = _keep_sheets(all_b, ['국내'])
+        int_b = _keep_sheets(all_b, ['해외'])
+
+    st.session_state['fs_buf_all'] = all_b
+    st.session_state['fs_buf_dom'] = dom_b
+    st.session_state['fs_buf_int'] = int_b
+    st.session_state['gen_add_summary'] = summ
+    return summ
+
+
+def _execute_poka(df: pd.DataFrame, configs: list, box_limit_val: int = 15000):
+    st.session_state['gen_poka_cfgs'] = list(configs)
+    _rebuild_general(df, box_limit_val)
     st.session_state['gp_configs'] = []
     st.session_state['gp_selected'] = []
-    st.session_state['gp_mode'] = False
-    st.success(f"GENERAL 변환 처리 완료 (포카 {len(configs)}종 추가 포함)!")
+    st.session_state.pop('gp_step', None)
+    st.session_state['gen_view'] = 'main'
+    st.session_state['gen_flash'] = f"✅ 금액별 포카 추가 완료 (포카 {len(configs)}종 포함)!"
+    st.rerun()
 
 
 # 가격 예측 및 카테고리 설정
@@ -566,6 +601,8 @@ def _apply_add_rows(xlsx_bytes: bytes, selection: dict, code: str, pname: str,
             ws.cell(pos, headers['재고명']).value = str(jname)
             ws.cell(pos, headers['수량']).value = qty
             ws.cell(pos, headers['상품금액']).value = 1
+            if '상품무게' in headers:
+                ws.cell(pos, headers['상품무게']).value = 1      # 신규 행의 상품무게(AA열)는 무조건 1
             for ac in amt_cols:
                 ws.cell(pos, ac).value = qty * 1     # 실결제금액 = 수량 × 상품금액(1)
 
@@ -628,30 +665,27 @@ def _ar_remove(order):
     st.session_state.pop(f"ar_qty_{order}", None)
 
 
-def _run_add_rows():
-    st.subheader("3️⃣ 주문번호별 행 추가")
+def _run_add_rows(df: pd.DataFrame, box_limit_val: int = 15000):
+    if st.session_state.pop('gp_scroll', False):
+        _scroll_top()
+    st.markdown("### 📋 주문번호별 행 추가")
 
-    # ── 작업할 파일 선택 ──
-    mode = "파일 업로드"
-    if 'fs_buf_all' in st.session_state:
-        mode = st.radio("작업할 파일", ["방금 만든 결과 사용", "파일 업로드"],
-                        horizontal=True, key="ar_src_mode")
-    if mode == "파일 업로드":
-        up = st.file_uploader("▶ 결과 XLSX 업로드 (국내/해외 시트 포함)", type=["xlsx"], key="ar_upload")
-        if up is None:
-            st.info("국내/해외 시트가 있는 XLSX 파일을 업로드해 주세요.")
-            return
-        src_bytes = up.getvalue()
-    else:
-        src_bytes = st.session_state['fs_buf_all']
+    if st.button("← 취소", key="ar_cancel"):
+        st.session_state['gen_view'] = 'main'
+        st.session_state['ar_sel'] = {}
+        st.rerun()
 
-    # 파일이 바뀌면 선택/결과 초기화
+    # 작업 대상: 상품 나누기(및 포카 추가) 결과 파일
+    src_bytes = st.session_state.get('fs_buf_all')
+    if not src_bytes:
+        st.info("먼저 '상품 나누기 실행'을 진행해 주세요.")
+        return
+
+    # 대상 파일이 바뀌면 선택 초기화
     sig = hashlib.md5(src_bytes).hexdigest()
     if st.session_state.get('ar_sig') != sig:
         st.session_state['ar_sig'] = sig
         st.session_state['ar_sel'] = {}
-        st.session_state.pop('ar_result', None)
-        st.session_state.pop('ar_summary', None)
 
     try:
         orders, where = _ar_load_orders(src_bytes)
@@ -663,8 +697,15 @@ def _run_add_rows():
 
     # ── 박스: 검색 + 주문번호 리스트(체크박스) ──
     with st.container(border=True):
-        q = st.text_input("🔍 주문번호 검색", key="ar_search", placeholder="주문번호 일부를 입력하세요")
-        qs = q.strip().lower()
+        # 입력하는 즉시(타이핑마다) 검색되도록 st_keyup 사용. 미설치 시 일반 입력창으로 대체.
+        try:
+            from st_keyup import st_keyup
+            q = st_keyup("🔍 주문번호 검색", key="ar_search", debounce=250,
+                         placeholder="주문번호 일부를 입력하세요") or ""
+        except ImportError:
+            q = st.text_input("🔍 주문번호 검색", key="ar_search",
+                              placeholder="주문번호 일부를 입력하고 Enter") or ""
+        qs = str(q).strip().lower()
         shown = [o for o in orders if qs in o.lower()] if qs else orders
         st.caption(f"전체 {len(orders)}개 중 {len(shown)}개 표시")
         LIMIT = 300
@@ -699,21 +740,26 @@ def _run_add_rows():
 
     ready = bool(sel) and all(x.strip() for x in [code, pname, option, jname])
     if st.button("✅ 실행", disabled=not ready, key="ar_run"):
+        ok = False
         try:
-            out, summary = _apply_add_rows(src_bytes, dict(sel), code, pname, option, jname)
-            st.session_state['ar_result'] = out
-            st.session_state['ar_summary'] = summary
+            st.session_state['gen_add_op'] = {
+                'selection': dict(sel), 'code': code, 'pname': pname,
+                'option': option, 'jname': jname,
+            }
+            s = _rebuild_general(df, box_limit_val)
+            _dd = f", 품주번호 중복 {s['dedup']}건에 번호 추가" if s and s.get('dedup') else ""
+            st.session_state['gen_flash'] = (
+                f"✅ 주문번호별 행 추가 완료 — 국내 {s['국내']}행, 해외 {s['해외']}행 "
+                f"(총 수량 {s['qty']}){_dd}"
+            )
+            ok = True
         except Exception as e:
+            st.session_state['gen_add_op'] = None
             st.error(f"❌ 처리 중 오류가 발생했습니다: {e}")
-
-    if 'ar_result' in st.session_state:
-        s = st.session_state['ar_summary']
-        _dd = f", 품주번호 중복 {s['dedup']}건에 번호 추가" if s.get('dedup') else ""
-        st.success(f"행 추가 완료 — 국내 {s['국내']}행, 해외 {s['해외']}행 (총 수량 {s['qty']}){_dd}")
-        today = datetime.datetime.now().strftime("%y%m%d")
-        st.download_button("▶ 결과 다운로드", st.session_state['ar_result'],
-                           file_name=f"일반상품_{today}_행추가.xlsx",
-                           mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        if ok:
+            st.session_state['gen_view'] = 'main'
+            st.session_state['ar_sel'] = {}
+            st.rerun()
 
 
 def run_md_general():
@@ -731,7 +777,7 @@ def run_md_general():
         st.session_state.df_step2 = None
 
     def go_next():
-            st.session_state.step = min(3, st.session_state.step + 1)
+            st.session_state.step = min(2, st.session_state.step + 1)
     def go_prev():
             st.session_state.step = max(1, st.session_state.step - 1)
 
@@ -741,7 +787,7 @@ def run_md_general():
     with col1:
         st.button("◀ 이전 단계", on_click=go_prev)
     with col2:
-        st.markdown(f"### Step {st.session_state.step} / 3")
+        st.markdown(f"### Step {st.session_state.step} / 2")
     with col3:
         st.button("다음 단계 ▶", on_click=go_next)
 
@@ -754,6 +800,14 @@ def run_md_general():
         if uploaded_file:
             df = pd.read_csv(uploaded_file, dtype=str)
             st.session_state["fs_df"] = df
+            # 새 파일을 올리면 이전 작업(포카/행 추가/결과 파일) 초기화
+            _sig = f"{uploaded_file.name}:{uploaded_file.size}"
+            if st.session_state.get('gen_up_sig') != _sig:
+                st.session_state['gen_up_sig'] = _sig
+                for _k in ['gen_poka_cfgs', 'gen_add_op', 'gen_divided', 'gen_add_summary',
+                           'fs_buf_all', 'fs_buf_dom', 'fs_buf_int']:
+                    st.session_state.pop(_k, None)
+                st.session_state['gen_view'] = 'main'
             st.success(f"CSV 업로드 완료: {df.shape[0]}행")
         else:
             df = st.session_state.get("fs_df", None)
@@ -809,26 +863,49 @@ def run_md_general():
             st.success("✅ 모든 무게 정보가 저장되었습니다.")
 
         if df is not None:
-            if not st.session_state.get('gp_mode', False):
-                col_run, col_poka = st.columns([1, 1])
-                with col_run:
-                    if st.button("✅ 실행"):
-                        weights = st.session_state.get('fs_custom_weights', {})
-                        buf_all, buf_dom, buf_int = _process_general(df, weights, box_limit=15000)
-                        st.session_state['fs_buf_all'] = buf_all.getvalue()
-                        st.session_state['fs_buf_dom'] = buf_dom.getvalue()
-                        st.session_state['fs_buf_int'] = buf_int.getvalue()
-                        st.success("GENERAL 변환 처리 완료!")
-                with col_poka:
-                    if st.button("💰 금액별 포카 추가"):
-                        st.session_state['gp_mode'] = True
-                        st.session_state['gp_step'] = 1
-                        st.session_state['gp_configs'] = []
-                        st.session_state['gp_selected'] = []
-                        st.session_state['gp_scroll'] = True
-                        st.rerun()
-            else:
+            view = st.session_state.get('gen_view', 'main')
+            if view == 'poka':
                 _run_poka_flow(df, box_limit_val=15000)
+            elif view == 'add':
+                _run_add_rows(df, box_limit_val=15000)
+            else:
+                if st.session_state.get('gen_flash'):
+                    st.success(st.session_state.pop('gen_flash'))
+
+                # ① 기본 작업: 상품 나누기
+                if st.button("✅ 상품 나누기 실행", key="gen_run"):
+                    st.session_state['gen_poka_cfgs'] = None
+                    st.session_state['gen_add_op'] = None
+                    st.session_state['gen_divided'] = True
+                    _rebuild_general(df, 15000)
+                    st.success("GENERAL 변환 처리 완료! 아래에서 추가 작업을 선택할 수 있습니다.")
+
+                # ② 상품 나누기 이후: 금액별 포카 추가 / 주문번호별 행 추가 (먼저 한 작업은 완료 후 버튼 숨김)
+                if st.session_state.get('gen_divided'):
+                    done_p = st.session_state.get('gen_poka_cfgs') is not None
+                    done_a = st.session_state.get('gen_add_op') is not None
+                    st.markdown("---")
+                    if done_p and done_a:
+                        st.info("금액별 포카 추가와 주문번호별 행 추가가 모두 완료되었습니다. 아래에서 다운로드하세요.")
+                    else:
+                        st.markdown("##### ➕ 추가 작업")
+                        c_p, c_a = st.columns(2)
+                        if not done_p:
+                            with c_p:
+                                if st.button("💰 금액별 포카 추가", key="gen_go_poka"):
+                                    st.session_state['gen_view'] = 'poka'
+                                    st.session_state['gp_step'] = 1
+                                    st.session_state['gp_configs'] = []
+                                    st.session_state['gp_selected'] = []
+                                    st.session_state['gp_scroll'] = True
+                                    st.rerun()
+                        if not done_a:
+                            with (c_a if not done_p else c_p):
+                                if st.button("📋 주문번호별 행 추가", key="gen_go_add"):
+                                    st.session_state['gen_view'] = 'add'
+                                    st.session_state['ar_sel'] = {}
+                                    st.session_state['gp_scroll'] = True
+                                    st.rerun()
 
         if 'fs_buf_all' in st.session_state:
             today = datetime.datetime.now().strftime("%y%m%d")
@@ -1045,6 +1122,3 @@ def run_md_general():
                     st.dataframe(prediction_summary.style.format(na_rep="-", precision=0), use_container_width=True)
 
         run_md_prediction()
-
-    else:
-        _run_add_rows()
