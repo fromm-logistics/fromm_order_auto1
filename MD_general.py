@@ -2,6 +2,8 @@ import streamlit as st
 import pandas as pd
 import io, re, random
 import datetime
+import hashlib
+from copy import copy
 import math
 import numpy as np
 from openpyxl import load_workbook
@@ -398,6 +400,17 @@ def _process_general(df: pd.DataFrame, weight_map: dict, box_limit: int, bonus_c
 
     intl['판매사 품주번호'] = uniquify(intl['판매사 품주번호'])
 
+    # 7-1) 금액별 포카 실행 시: 원본/국내/해외를 주문일시(B열) → 주문번호(C열) 오름차순 정렬
+    if bonus_configs:
+        def _sort_bc(d):
+            sc = [c for c in ['주문일시', '주문번호'] if c in d.columns]
+            if not sc:
+                return d
+            return d.sort_values(sc, ascending=True, na_position='last').reset_index(drop=True)
+        df   = _sort_bc(df)
+        dom  = _sort_bc(dom)
+        intl = _sort_bc(intl)
+
     # 8) Excel 쓰기 & 하이라이트
     buf_all = io.BytesIO()
     with pd.ExcelWriter(buf_all, engine="openpyxl") as w:
@@ -447,6 +460,211 @@ def _process_general(df: pd.DataFrame, weight_map: dict, box_limit: int, bonus_c
     return buf_all, buf_dom, buf_int
 
 
+# ───────────────────────────────────────────────────
+# Step 3: 선택한 주문번호의 행을 복사해 새 상품 행 추가
+# ───────────────────────────────────────────────────
+def _ar_load_orders_impl(xlsx_bytes: bytes):
+    """국내/해외 시트의 주문번호(중복 제거) 목록과, 주문번호별 존재 시트를 반환."""
+    sheets = pd.read_excel(io.BytesIO(xlsx_bytes), sheet_name=['국내', '해외'],
+                           usecols=['주문번호'], dtype=str)
+    where = {}
+    for sh in ['국내', '해외']:
+        for o in sheets[sh]['주문번호'].dropna().astype(str).str.strip().unique():
+            where.setdefault(o, []).append(sh)
+    return sorted(where), where
+
+
+_ar_load_orders = st.cache_data(show_spinner=False)(_ar_load_orders_impl)
+
+
+def _apply_add_rows(xlsx_bytes: bytes, selection: dict, code: str, pname: str,
+                    option: str, jname: str):
+    """
+    selection: {주문번호: 수량}
+    '국내'/'해외' 시트에서 각 주문번호의 첫 행을 복사 → 그 주문번호 행들 바로 아래에 삽입.
+      id 삭제 / 재고코드·상품명·옵션명·재고명·수량 입력 / 상품금액=1 / 실결제금액=수량×1
+      '해외' 시트는 판매사 품주번호 = (앞 숫자 제거) + '-add'
+    기존 서식(노란 하이라이트 등)은 openpyxl로 그대로 유지.
+    """
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    selection = {str(k).strip(): int(v) for k, v in selection.items()}
+    summary = {'국내': 0, '해외': 0, 'qty': 0}
+
+    for sheet in ['국내', '해외']:
+        if sheet not in wb.sheetnames:
+            continue
+        ws = wb[sheet]
+        headers = {str(c.value).strip(): c.column for c in ws[1] if c.value is not None}
+        need = ['주문번호', '재고코드', '상품명', '옵션명', '재고명', '수량', '상품금액', '실결제금액']
+        miss = [c for c in need if c not in headers]
+        if miss:
+            raise ValueError(f"'{sheet}' 시트에 필요한 열이 없습니다: {miss}")
+
+        first_row, last_row = {}, {}
+        for r in range(2, ws.max_row + 1):
+            v = ws.cell(r, headers['주문번호']).value
+            if v is None:
+                continue
+            key = str(v).strip()
+            if key in selection:
+                first_row.setdefault(key, r)
+                last_row[key] = r
+
+        # 아래쪽 행부터 삽입해야 위쪽 행 번호가 밀리지 않음
+        for order in sorted(first_row, key=lambda k: last_row[k], reverse=True):
+            src_r = first_row[order]
+            pos = last_row[order] + 1
+            qty = selection[order]
+            ws.insert_rows(pos)
+            for col in range(1, ws.max_column + 1):
+                s = ws.cell(src_r, col)
+                d = ws.cell(pos, col)
+                d.value = s.value
+                if s.has_style:
+                    d._style = copy(s._style)
+
+            if 'id' in headers:
+                ws.cell(pos, headers['id']).value = None
+            ws.cell(pos, headers['재고코드']).value = str(code)
+            ws.cell(pos, headers['상품명']).value = str(pname)
+            ws.cell(pos, headers['옵션명']).value = str(option)
+            ws.cell(pos, headers['재고명']).value = str(jname)
+            ws.cell(pos, headers['수량']).value = qty
+            ws.cell(pos, headers['상품금액']).value = 1
+            ws.cell(pos, headers['실결제금액']).value = qty * 1
+
+            if sheet == '해외' and '판매사 품주번호' in headers:
+                cur = ws.cell(src_r, headers['판매사 품주번호']).value
+                cur = '' if cur is None else str(cur)
+                if '-' in cur and not cur.upper().startswith('NAN_'):
+                    cur = cur.split('-', 1)[1]          # 앞 숫자(id) 제거
+                ws.cell(pos, headers['판매사 품주번호']).value = f"{cur}-add"
+
+            summary[sheet] += 1
+            summary['qty'] += qty
+
+    # 재고_값 시트가 있으면 추가 수량 반영
+    if '재고_값' in wb.sheetnames and summary['qty'] > 0:
+        wi = wb['재고_값']
+        hdr = {str(c.value).strip(): c.column for c in wi[1] if c.value is not None}
+        if '이름' in hdr and '갯수' in hdr:
+            found = False
+            for r in range(2, wi.max_row + 1):
+                if str(wi.cell(r, hdr['이름']).value).strip() == str(pname).strip():
+                    wi.cell(r, hdr['갯수']).value = (wi.cell(r, hdr['갯수']).value or 0) + summary['qty']
+                    found = True
+                    break
+            if not found:
+                nr = wi.max_row + 1
+                wi.cell(nr, hdr['이름']).value = str(pname)
+                wi.cell(nr, hdr['갯수']).value = summary['qty']
+
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue(), summary
+
+
+def _ar_toggle(order):
+    sel = st.session_state.setdefault('ar_sel', {})
+    if st.session_state.get(f"ar_chk_{order}"):
+        sel.setdefault(order, 1)
+    else:
+        sel.pop(order, None)
+        st.session_state.pop(f"ar_qty_{order}", None)
+
+
+def _ar_remove(order):
+    st.session_state.setdefault('ar_sel', {}).pop(order, None)
+    st.session_state.pop(f"ar_qty_{order}", None)
+
+
+def _run_add_rows():
+    st.subheader("3️⃣ 주문번호별 행 추가")
+
+    # ── 작업할 파일 선택 ──
+    mode = "파일 업로드"
+    if 'fs_buf_all' in st.session_state:
+        mode = st.radio("작업할 파일", ["방금 만든 결과 사용", "파일 업로드"],
+                        horizontal=True, key="ar_src_mode")
+    if mode == "파일 업로드":
+        up = st.file_uploader("▶ 결과 XLSX 업로드 (국내/해외 시트 포함)", type=["xlsx"], key="ar_upload")
+        if up is None:
+            st.info("국내/해외 시트가 있는 XLSX 파일을 업로드해 주세요.")
+            return
+        src_bytes = up.getvalue()
+    else:
+        src_bytes = st.session_state['fs_buf_all']
+
+    # 파일이 바뀌면 선택/결과 초기화
+    sig = hashlib.md5(src_bytes).hexdigest()
+    if st.session_state.get('ar_sig') != sig:
+        st.session_state['ar_sig'] = sig
+        st.session_state['ar_sel'] = {}
+        st.session_state.pop('ar_result', None)
+        st.session_state.pop('ar_summary', None)
+
+    try:
+        orders, where = _ar_load_orders(src_bytes)
+    except Exception as e:
+        st.error(f"❌ 파일을 읽을 수 없습니다 (국내/해외 시트와 '주문번호' 열 필요): {e}")
+        return
+
+    sel = st.session_state.setdefault('ar_sel', {})
+
+    # ── 박스: 검색 + 주문번호 리스트(체크박스) ──
+    with st.container(border=True):
+        q = st.text_input("🔍 주문번호 검색", key="ar_search", placeholder="주문번호 일부를 입력하세요")
+        qs = q.strip().lower()
+        shown = [o for o in orders if qs in o.lower()] if qs else orders
+        st.caption(f"전체 {len(orders)}개 중 {len(shown)}개 표시")
+        LIMIT = 300
+        with st.container(height=320):
+            for o in shown[:LIMIT]:
+                st.session_state[f"ar_chk_{o}"] = o in sel   # 선택 상태를 항상 sel과 동기화
+                st.checkbox(f"{o}  ({'/'.join(where[o])})", key=f"ar_chk_{o}",
+                            on_change=_ar_toggle, args=(o,))
+            if len(shown) > LIMIT:
+                st.caption(f"… 외 {len(shown) - LIMIT}개 — 검색으로 범위를 좁혀 주세요.")
+
+    # ── 선택된 주문번호 + 수량 ──
+    st.markdown(f"##### ✅ 선택된 주문번호 ({len(sel)}개)")
+    if not sel:
+        st.caption("위 목록에서 체크하면 여기에 표시됩니다.")
+    for o in list(sel):
+        c1, c2, c3 = st.columns([1, 6, 3])
+        c1.button("✕", key=f"ar_rm_{o}", on_click=_ar_remove, args=(o,))
+        c2.markdown(f"`{o}`  ({'/'.join(where.get(o, []))})")
+        sel[o] = int(c3.number_input("수량", min_value=1, value=1, step=1,
+                                     key=f"ar_qty_{o}", label_visibility="collapsed"))
+    if sel:
+        st.caption(f"체크 {len(sel)}개 · 총 수량 {sum(sel.values())}")
+
+    # ── 추가할 행 정보 ──
+    st.markdown("---")
+    st.markdown("##### 📝 추가할 행 정보")
+    code   = st.text_input("재고코드", key="ar_code")
+    pname  = st.text_input("상품명",  key="ar_pname")
+    option = st.text_input("옵션명",  key="ar_option")
+    jname  = st.text_input("재고명",  key="ar_jname")
+
+    ready = bool(sel) and all(x.strip() for x in [code, pname, option, jname])
+    if st.button("✅ 실행", disabled=not ready, key="ar_run"):
+        try:
+            out, summary = _apply_add_rows(src_bytes, dict(sel), code, pname, option, jname)
+            st.session_state['ar_result'] = out
+            st.session_state['ar_summary'] = summary
+        except Exception as e:
+            st.error(f"❌ 처리 중 오류가 발생했습니다: {e}")
+
+    if 'ar_result' in st.session_state:
+        s = st.session_state['ar_summary']
+        st.success(f"행 추가 완료 — 국내 {s['국내']}행, 해외 {s['해외']}행 (총 수량 {s['qty']})")
+        today = datetime.datetime.now().strftime("%y%m%d")
+        st.download_button("▶ 결과 다운로드", st.session_state['ar_result'],
+                           file_name=f"일반상품_{today}_행추가.xlsx",
+                           mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
 def run_md_general():
     st.button(
         "◀ MD 창으로 돌아가기",
@@ -462,7 +680,7 @@ def run_md_general():
         st.session_state.df_step2 = None
 
     def go_next():
-            st.session_state.step += 1
+            st.session_state.step = min(3, st.session_state.step + 1)
     def go_prev():
             st.session_state.step = max(1, st.session_state.step - 1)
 
@@ -776,3 +994,6 @@ def run_md_general():
                     st.dataframe(prediction_summary.style.format(na_rep="-", precision=0), use_container_width=True)
 
         run_md_prediction()
+
+    else:
+        _run_add_rows()
