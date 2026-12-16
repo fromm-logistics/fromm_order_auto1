@@ -6,6 +6,36 @@ from openpyxl import load_workbook
 from openpyxl.styles import PatternFill
 from weight_db import load_weights, inject_floating_weight_btn  # ← 구글 시트 무게 DB
 
+
+def _dedupe_ids(values):
+    """
+    '판매사 품주번호' 중복 제거: 먼저 나온 값은 그대로 두고, 중복된 값은 -1, -2 ... 를 붙임.
+    새로 만든 값이 다른 기존 값과 겹치지 않도록 검사. 빈 값은 건드리지 않음.
+    """
+    vals = list(values)
+    all_vals = {str(v) for v in vals if not (pd.isna(v) or str(v).strip() == '')}
+    used, out, cnt = set(), [], {}
+    for v in vals:
+        if pd.isna(v) or str(v).strip() == '':
+            out.append(v)
+            continue
+        s = str(v)
+        if s not in used:
+            used.add(s)
+            out.append(s)
+            continue
+        n = cnt.get(s, 0)
+        while True:
+            n += 1
+            cand = f"{s}-{n}"
+            if cand not in used and cand not in all_vals:
+                break
+        cnt[s] = n
+        used.add(cand)
+        out.append(cand)
+    return out
+
+
 # ───────────────────────────────────────────────────
 # 1) 유저가 수정·확장 가능한 영역:
 #    – 기본 target_products(재고명→무게 매핑) — 시트에 없는 경우 폴백
@@ -574,6 +604,25 @@ def _process_fs(df: pd.DataFrame, tp: dict, limit: int, special_set: set = None,
     df   = _sort_df(df)
     dom  = _sort_df(dom)
     intl = _sort_df(intl)
+
+    # ── 해외 '판매사 품주번호' 생성: (A열 id) + "-" + (AA열 배송비묶음) + "-" + 순번 ──
+    #    예) 1670002-FS-1, 1670003-FS-2 ...  (id가 비어 있으면 앞의 "id-" 생략)
+    def _s(v):
+        if pd.isna(v):
+            return ''
+        s = str(v).strip()
+        if s.endswith('.0') and s[:-2].isdigit():
+            s = s[:-2]
+        return s
+
+    _aa_col = '배송비묶음' if '배송비묶음' in intl.columns else (
+        intl.columns[26] if len(intl.columns) > 26 else None)
+    _ids = []
+    for _n, (_, _r) in enumerate(intl.iterrows(), start=1):
+        _a  = _s(_r['id']) if 'id' in intl.columns else ''
+        _aa = _s(_r[_aa_col]) if _aa_col else ''
+        _ids.append(f"{_a + '-' if _a else ''}{_aa + '-' if _aa else ''}{_n}")
+    intl['판매사 품주번호'] = _dedupe_ids(_ids)   # 중복 최종 검토
 
     buf_all = io.BytesIO()
     buf_dom = io.BytesIO()
