@@ -270,9 +270,23 @@ def run_usage_log_page():
     try:
         df = _load_logs()
     except Exception as e:
-        st.error(f"로그를 불러오지 못했습니다: {e}")
-        st.caption("확인: ① secrets의 gcp_service_account ② usage_log_spreadsheet_id를 지정했다면 "
-                   "해당 시트가 서비스 계정에 공유되어 있는지")
+        name = type(e).__name__
+        st.error(f"로그를 불러오지 못했습니다: {name} {e}".strip())
+        creds_info, sid, _ = _creds_and_cfg()
+        sa_email = (creds_info or {}).get("client_email", "(확인 불가)")
+        if name == "SpreadsheetNotFound":
+            st.caption(
+                "시트를 찾을 수 없습니다. 아래 두 가지를 확인해 주세요.\n\n"
+                f"① 시트 ID가 맞는지 (현재 ID: {sid or '미설정'}) — 주소의 /d/ 와 /edit 사이 값만 입력\n\n"
+                f"② 구글 시트 '공유'에 서비스 계정을 **편집자**로 추가했는지: {sa_email}"
+            )
+        elif "storage quota" in str(e) or "403" in str(e):
+            st.caption("서비스 계정은 파일을 새로 만들 수 없습니다. 직접 만든 시트의 ID를 "
+                       "secrets의 usage_log_spreadsheet_id에 넣고, 그 시트를 서비스 계정에 공유해 주세요.\n\n"
+                       f"서비스 계정: {sa_email}")
+        else:
+            st.caption(f"확인: ① secrets의 gcp_service_account ② usage_log_spreadsheet_id 시트가 "
+                       f"서비스 계정({sa_email})에 공유되어 있는지")
         return
 
     if df.empty:
