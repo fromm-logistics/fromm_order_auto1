@@ -59,24 +59,27 @@ def get_product_names(xlsx_bytes):
         if not head:
             return []
         heads = [_norm(h) for h in head]
-        # 재고명 기준 (없으면 상품명)
-        idx = heads.index("재고명") if "재고명" in heads else (
-            heads.index("상품명") if "상품명" in heads else 19)
+        # (재고명, 상품명) 쌍 기준 — 재고명이 없으면 상품명만 사용
+        ij = heads.index("재고명") if "재고명" in heads else None
+        ip = heads.index("상품명") if "상품명" in heads else None
+        if ij is None and ip is None:
+            ip = 19
         out, seen = [], set()
         for r in rows:
-            if idx >= len(r):
-                continue
-            v = _norm(r[idx])
-            if v and v not in seen:
-                seen.add(v)
-                out.append(v)
+            j = _norm(r[ij]) if ij is not None and ij < len(r) else ""
+            pn = _norm(r[ip]) if ip is not None and ip < len(r) else ""
+            j = j or pn
+            pn = pn or j
+            if j and (j, pn) not in seen:
+                seen.add((j, pn))
+                out.append((j, pn))
         return out
     finally:
         wb.close()
 
 
 def build_upload_sheet(wb, mapping):
-    """wb 안의 '해외' 시트를 복사해 '해외 업로드' 시트 생성. mapping: {상품명: (영문명, 영문옵션, HS)}"""
+    """wb 안의 '해외' 시트를 복사해 '해외 업로드' 시트 생성. mapping: {(재고명, 상품명): (영문명, 영문옵션, HS)}"""
     if SRC_SHEET not in wb.sheetnames:
         raise ValueError("'해외' 시트가 없습니다.")
     if UPLOAD_SHEET in wb.sheetnames:
@@ -86,8 +89,14 @@ def build_upload_sheet(wb, mapping):
     ws.title = UPLOAD_SHEET
 
     # 매칭 기준값(재고명, 없으면 상품명)을 삭제 전에 행별로 저장
-    c_key = _find_col(ws, "재고명") or _find_col(ws, "상품명") or 20
-    row_keys = {r: _norm(ws.cell(r, c_key).value) for r in range(2, ws.max_row + 1)}
+    c_j = _find_col(ws, "재고명")
+    c_p = _find_col(ws, "상품명")
+    row_keys = {}
+    for r in range(2, ws.max_row + 1):
+        j = _norm(ws.cell(r, c_j).value) if c_j else ""
+        pn = _norm(ws.cell(r, c_p).value) if c_p else ""
+        j = j or pn
+        row_keys[r] = (j, pn or j)
 
     # 1) 열 삭제 (뒤에서부터)
     del_idx = set()
@@ -126,7 +135,7 @@ def build_upload_sheet(wb, mapping):
     c_opt_en = _find_col(ws, "옵션명 영문")
     c_hs = _find_col(ws, "HS CODE")
     for r in range(2, ws.max_row + 1):
-        key = row_keys.get(r, "")
+        key = row_keys.get(r)
         if key in mapping:
             en, opt, hs = mapping[key]
             if en:
@@ -154,14 +163,18 @@ def _k(prefix, name, field):
 
 
 def names_inputs(names, prefix):
-    """상품명별 입력칸 3개(상품명 영문 / 옵션명 영문 / HS CODE). 반환: mapping"""
+    """재고명(상품명)별 입력칸 3개(상품명 영문 / 옵션명 영문 / HS CODE).
+    names: (재고명, 상품명) 튜플 또는 문자열 목록. 반환: {(재고명, 상품명): (영문명, 영문옵션, HS)}"""
     mapping = {}
-    for name in names:
-        st.markdown(f"**{name}**")
+    for item in names:
+        name = (item, item) if isinstance(item, str) else tuple(item)
+        j, pn = name
+        label = j if (not pn or pn == j) else f"{j}({pn})"
+        st.markdown(f"**{label}**")
         c1, c2, c3 = st.columns(3)
-        en = c1.text_input("상품명 영문", key=_k(prefix, name, "en"))
-        op = c2.text_input("옵션명 영문", key=_k(prefix, name, "op"))
-        hs = c3.text_input("HS CODE", key=_k(prefix, name, "hs"))
+        en = c1.text_input("상품명 영문", key=_k(prefix, j + "\x00" + pn, "en"))
+        op = c2.text_input("옵션명 영문", key=_k(prefix, j + "\x00" + pn, "op"))
+        hs = c3.text_input("HS CODE", key=_k(prefix, j + "\x00" + pn, "hs"))
         mapping[name] = (en.strip(), op.strip(), hs.strip())
     return mapping
 
