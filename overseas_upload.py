@@ -259,12 +259,9 @@ def _dabo_ws():
 
 
 @st.cache_data(ttl=120)
-def load_dabo_db():
-    """{(상품명, 옵션명): (상품명 영문, 옵션명 영문, HS CODE)} — 실패 시 빈 dict"""
-    try:
-        vals = _dabo_ws().get_all_values()
-    except Exception:
-        return {}
+def _load_dabo_cached():
+    """{(상품명, 옵션명): (상품명 영문, 옵션명 영문, HS CODE)} — 실패하면 예외 (실패 결과는 캐시되지 않음)"""
+    vals = _dabo_ws().get_all_values()
     out = {}
     for i, r in enumerate(vals):
         r = list(r) + [""] * 5
@@ -274,6 +271,14 @@ def load_dabo_db():
         if a:
             out[(a, b)] = (r[2].strip(), r[3].strip(), r[4].strip())
     return out
+
+
+def load_dabo_db():
+    """(db, 오류메시지)"""
+    try:
+        return _load_dabo_cached(), ""
+    except Exception as e:
+        return {}, f"{type(e).__name__}: {e}"
 
 
 def save_dabo_rows(mapping):
@@ -304,7 +309,7 @@ def save_dabo_rows(mapping):
             ws.batch_update(updates, value_input_option="RAW")
         if appends:
             ws.append_rows(appends, value_input_option="RAW")
-        load_dabo_db.clear()
+        _load_dabo_cached.clear()
         return True, f"'{DABO_SHEET}' 시트에 적재 완료 (신규 {len(appends)}건, 수정 {len(updates)}건)"
     except Exception as e:
         return False, f"'{DABO_SHEET}' 시트 적재 실패: {type(e).__name__}: {e}"
@@ -312,8 +317,21 @@ def save_dabo_rows(mapping):
 
 def pair_inputs(pairs, prefix):
     """(상품명, 옵션명)별 입력칸 3개. 시트에 저장된 값이 있으면 미리 채움. 반환: {(상품명, 옵션명): (en, op, hs)}"""
-    db = load_dabo_db()
+    db, err = load_dabo_db()
+    if err:
+        st.warning(f"'{DABO_SHEET}' 시트를 불러오지 못했습니다 — {err}")
     mapping, filled = {}, 0
+
+    def _refresh():
+        _load_dabo_cached.clear()
+        for a_, b_ in pairs:
+            for f_ in ("en", "op", "hs"):
+                st.session_state.pop(_k(prefix, f"{a_}\x00{b_}", f_), None)
+
+    hit = sum(1 for pr in pairs if pr in db)
+    c_info, c_btn = st.columns([4, 1])
+    c_info.caption(f"시트 저장 {len(db)}건 중 이번 목록 {len(pairs)}개 중 {hit}개 일치")
+    c_btn.button("🔄 시트 다시 불러오기", key=f"{prefix}_reload", on_click=_refresh)
     for a, b in pairs:
         kk = f"{a}\x00{b}"
         ken, kop, khs = _k(prefix, kk, "en"), _k(prefix, kk, "op"), _k(prefix, kk, "hs")
@@ -327,6 +345,4 @@ def pair_inputs(pairs, prefix):
         op = c2.text_input("옵션명 영문", key=kop)
         hs = c3.text_input("HS CODE", key=khs)
         mapping[(a, b)] = (en.strip(), op.strip(), hs.strip())
-    if db:
-        st.caption(f"시트('{DABO_SHEET}')에 저장된 {len(db)}건 참조 중")
     return mapping
