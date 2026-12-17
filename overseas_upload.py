@@ -48,18 +48,35 @@ def _find_col(ws, exact, contains=None):
 
 
 def get_product_names(xlsx_bytes):
-    """해외 시트 상품명(T열) 중복 제거 목록. 해외 시트가 없으면 None."""
+    """해외 시트 재고명 중복 제거 목록 → [(재고명, '원본' 시트의 상품명(여러 개면 ' | '로 연결))].
+    해외 시트가 없으면 None."""
     wb = load_workbook(io.BytesIO(xlsx_bytes), read_only=True, data_only=True)
     try:
         if SRC_SHEET not in wb.sheetnames:
             return None
+
+        # '원본' 시트: 재고명 → 원래 상품명
+        orig = {}
+        if "원본" in wb.sheetnames:
+            rows0 = wb["원본"].iter_rows(values_only=True)
+            h0 = next(rows0, None)
+            if h0:
+                h0 = [_norm(h) for h in h0]
+                if "재고명" in h0 and "상품명" in h0:
+                    ij0, ip0 = h0.index("재고명"), h0.index("상품명")
+                    for r in rows0:
+                        if max(ij0, ip0) >= len(r):
+                            continue
+                        j, pn = _norm(r[ij0]), _norm(r[ip0])
+                        if j and pn and pn not in orig.setdefault(j, []):
+                            orig[j].append(pn)
+
         ws = wb[SRC_SHEET]
         rows = ws.iter_rows(values_only=True)
         head = next(rows, None)
         if not head:
             return []
         heads = [_norm(h) for h in head]
-        # (재고명, 상품명) 쌍 기준 — 재고명이 없으면 상품명만 사용
         ij = heads.index("재고명") if "재고명" in heads else None
         ip = heads.index("상품명") if "상품명" in heads else None
         if ij is None and ip is None:
@@ -67,19 +84,18 @@ def get_product_names(xlsx_bytes):
         out, seen = [], set()
         for r in rows:
             j = _norm(r[ij]) if ij is not None and ij < len(r) else ""
-            pn = _norm(r[ip]) if ip is not None and ip < len(r) else ""
-            j = j or pn
-            pn = pn or j
-            if j and (j, pn) not in seen:
-                seen.add((j, pn))
-                out.append((j, pn))
+            if not j:
+                j = _norm(r[ip]) if ip is not None and ip < len(r) else ""
+            if j and j not in seen:
+                seen.add(j)
+                out.append((j, " | ".join(orig.get(j, []))))
         return out
     finally:
         wb.close()
 
 
 def build_upload_sheet(wb, mapping):
-    """wb 안의 '해외' 시트를 복사해 '해외 업로드' 시트 생성. mapping: {(재고명, 상품명): (영문명, 영문옵션, HS)}"""
+    """wb 안의 '해외' 시트를 복사해 '해외 업로드' 시트 생성. mapping: {재고명: (영문명, 영문옵션, HS)}"""
     if SRC_SHEET not in wb.sheetnames:
         raise ValueError("'해외' 시트가 없습니다.")
     if UPLOAD_SHEET in wb.sheetnames:
@@ -94,9 +110,9 @@ def build_upload_sheet(wb, mapping):
     row_keys = {}
     for r in range(2, ws.max_row + 1):
         j = _norm(ws.cell(r, c_j).value) if c_j else ""
-        pn = _norm(ws.cell(r, c_p).value) if c_p else ""
-        j = j or pn
-        row_keys[r] = (j, pn or j)
+        if not j and c_p:
+            j = _norm(ws.cell(r, c_p).value)
+        row_keys[r] = j
 
     # 1) 열 삭제 (뒤에서부터)
     del_idx = set()
@@ -163,19 +179,18 @@ def _k(prefix, name, field):
 
 
 def names_inputs(names, prefix):
-    """재고명(상품명)별 입력칸 3개(상품명 영문 / 옵션명 영문 / HS CODE).
-    names: (재고명, 상품명) 튜플 또는 문자열 목록. 반환: {(재고명, 상품명): (영문명, 영문옵션, HS)}"""
+    """재고명별 입력칸 3개(상품명 영문 / 옵션명 영문 / HS CODE).
+    names: 문자열 또는 (재고명, 원본 상품명) 목록. 제목은 '재고명 / 원본 상품명'. 반환: {재고명: (영문명, 영문옵션, HS)}"""
     mapping = {}
     for item in names:
-        name = (item, item) if isinstance(item, str) else tuple(item)
-        j, pn = name
-        label = j if (not pn or pn == j) else f"{j}({pn})"
+        j, orig = (item, "") if isinstance(item, str) else (item[0], item[1])
+        label = f"{j} / {orig}" if orig and orig != j else j
         st.markdown(f"**{label}**")
         c1, c2, c3 = st.columns(3)
-        en = c1.text_input("상품명 영문", key=_k(prefix, j + "\x00" + pn, "en"))
-        op = c2.text_input("옵션명 영문", key=_k(prefix, j + "\x00" + pn, "op"))
-        hs = c3.text_input("HS CODE", key=_k(prefix, j + "\x00" + pn, "hs"))
-        mapping[name] = (en.strip(), op.strip(), hs.strip())
+        en = c1.text_input("상품명 영문", key=_k(prefix, j, "en"))
+        op = c2.text_input("옵션명 영문", key=_k(prefix, j, "op"))
+        hs = c3.text_input("HS CODE", key=_k(prefix, j, "hs"))
+        mapping[j] = (en.strip(), op.strip(), hs.strip())
     return mapping
 
 
