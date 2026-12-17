@@ -26,6 +26,8 @@ _DELETE = [
     ("패키지명", "패키지", 18),          # R
     ("상품명(내부용)", "내부용", 19),     # S
     ("재고명", "재고명", 22),            # V
+    ("희망배송사", "희망배송", None),     # 있으면 삭제
+    ("판매사 품주번호", "품주번호", None),  # 있으면 삭제
 ]
 
 
@@ -85,7 +87,7 @@ def build_upload_sheet(wb, mapping):
     del_idx = set()
     for exact, kw, fallback in _DELETE:
         c = _find_col(ws, exact, kw) or fallback
-        if c <= ws.max_column:
+        if c and c <= ws.max_column:
             del_idx.add(c)
     for c in sorted(del_idx, reverse=True):
         ws.delete_cols(c)
