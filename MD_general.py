@@ -8,6 +8,7 @@ import math
 import numpy as np
 from openpyxl import load_workbook
 from openpyxl.styles import PatternFill
+import overseas_upload as ou  # 다보내 해외 업로드 시트
 
 
 def _dedupe_ids(values):
@@ -995,6 +996,13 @@ def run_md_general():
                 _run_poka_flow(df, box_limit_val=15000)
             elif view == 'add':
                 _run_add_rows(df, box_limit_val=15000)
+            elif view == 'dabo':
+                if st.button("← 돌아가기", key="gen_dabo_back"):
+                    st.session_state['gen_view'] = 'main'
+                    st.rerun()
+                ou.render_panel("gen_dabo", st.session_state.get('fs_buf_all'),
+                                f"일반상품_{datetime.datetime.now().strftime('%y%m%d')}",
+                                recent_label="최근 작업한 파일")
             else:
                 if st.session_state.get('gen_flash'):
                     st.success(st.session_state.pop('gen_flash'))
@@ -1020,6 +1028,9 @@ def run_md_general():
                             file_name=f"일반상품_{today}_원본.xlsx",
                             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                             key="gen_dl_all")
+                    if st.button("📦 다보내 해외 업로드 추가", key="gen_go_dabo"):
+                        st.session_state['gen_view'] = 'dabo'
+                        st.rerun()
                     st.markdown("---")
                     if done_p and done_a:
                         st.info("금액별 포토카드 추가와 당첨자 상품 추가가 모두 완료되었습니다. 위의 '원본 시트 다운로드' 버튼으로 받으세요.")
