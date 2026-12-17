@@ -174,12 +174,10 @@ def run_md_ss():
         st.markdown("### 📦 다보내 해외 업로드 정보")
         _names = _ss_intl_names(df)
         if not _names:
-            _n_kr = int((df['국가코드'].astype(str) == 'KR').sum())
-            st.info(f"해외 시트에 들어갈 상품명이 없습니다. (CSV {len(df)}행 중 국내(KR) {_n_kr}행, 해외 {len(df) - _n_kr}행) "
-                    "— 해외 업로드 시트는 만들어지지 않습니다.")
+            st.info("해외 건 없음")
         else:
             st.caption(f"해외 상품명 {len(_names)}개 — 입력한 값은 실행 시 '해외 업로드' 시트에 채워집니다.")
-            up_mapping = ou.names_inputs(_names, "ss_up")
+            up_mapping = ou.pair_inputs(_names, "ss_up")
 
     if df is not None and st.button("✅ 실행", disabled=bool(missing)):
         special_flags = st.session_state.get('ss_special_flags', {})
@@ -188,8 +186,10 @@ def run_md_ss():
         _all_bytes = buf_all.getvalue()
         if _all_bytes and up_mapping:
             try:
-                _all_bytes, _hs = ou.add_upload_sheet(_all_bytes, up_mapping)
+                _all_bytes, _hs = ou.add_upload_sheet(_all_bytes, up_mapping, key_mode="name_opt")
                 st.info(f"'해외 업로드' 시트가 추가되었습니다. (HS CODE는 {_hs}열)")
+                _ok, _msg = ou.save_dabo_rows(up_mapping)      # MD 무게 관리 시트에 적재
+                (st.success if _ok else st.warning)(_msg)
             except Exception as e:
                 st.error(f"'해외 업로드' 시트 생성 실패: {e}")
         st.session_state['SS_buf_all'] = _all_bytes
@@ -204,20 +204,21 @@ def run_md_ss():
             file_name=f"SS_{today}_원본.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
-        # 다보내 해외 업로드 추가 (최근 작업한 파일 / 파일 업로드)
-        if st.button("📦 다보내 해외 업로드 추가", key="ss_dabo_open"):
-            st.session_state['ss_dabo_on'] = not st.session_state.get('ss_dabo_on', False)
-        if st.session_state.get('ss_dabo_on'):
-            with st.container(border=True):
-                ou.render_panel("ss_dabo", st.session_state['SS_buf_all'], f"SS_{today}")
-
-
 def _ss_intl_names(df: pd.DataFrame):
-    """실행 전에 '해외' 시트에 들어갈 상품명(=재고명) 목록을 미리 계산 (_process_ss 규칙과 동일)."""
+    """실행 전에 '해외' 시트에 들어갈 (상품명, 옵션명) 목록을 미리 계산 (_process_ss 규칙과 동일).
+    해외 시트의 상품명 = 재고명."""
     intl = df[df['국가코드'].astype(str) != 'KR']
     if intl.empty:
         return []
-    names = [str(x) for x in intl['재고명'].dropna()]
+
+    def _s(v):
+        return "" if pd.isna(v) else str(v).strip()
+
+    pairs = []
+    opt_col = '옵션명' if '옵션명' in intl.columns else None
+    for _, r in intl.iterrows():
+        pairs.append((_s(r['재고명']), _s(r[opt_col]) if opt_col else ""))
+
     codes = pd.to_numeric(intl['재고코드'], errors='coerce')
     extra = {
         301420: "[이승윤 생일KIT] 컵홀더 2개입 OPP포장상품",
@@ -226,22 +227,15 @@ def _ss_intl_names(df: pd.DataFrame):
     }
     for code, nm in extra.items():
         if (codes == code).any():
-            names.append(nm)
-    if "[김재중 아시아 투어MD_J-PARTY] 핀브로치" in names:
-        names.append("[김재중 아시아 투어MD_J-PARTY] 핀브로치 포토카드")
-    # 재고명 → CSV의 원래 상품명 (표시용)
-    orig = {}
-    if '상품명' in df.columns:
-        for j, pn in zip(df['재고명'].astype(str), df['상품명'].astype(str)):
-            j, pn = j.strip(), pn.strip()
-            if pn and pn.lower() != 'nan' and pn not in orig.setdefault(j, []):
-                orig[j].append(pn)
+            pairs.append((nm, nm))
+    if any(a == "[김재중 아시아 투어MD_J-PARTY] 핀브로치" for a, _ in pairs):
+        pairs.append(("[김재중 아시아 투어MD_J-PARTY] 핀브로치 포토카드", "PIN BROOCH PHOTOCARD"))
+
     out, seen = [], set()
-    for n in names:
-        n = n.strip()
-        if n and n not in seen:
-            seen.add(n)
-            out.append((n, " | ".join(orig.get(n, []))))
+    for a, b in pairs:
+        if a and (a, b) not in seen:
+            seen.add((a, b))
+            out.append((a, b))
     return out
 
 
