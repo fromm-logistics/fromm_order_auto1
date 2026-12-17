@@ -331,7 +331,7 @@ def pair_inputs(pairs, prefix):
     hit = sum(1 for pr in pairs if pr in db)
     c_info, c_btn = st.columns([4, 1])
     c_info.caption(f"시트 저장 {len(db)}건 중 이번 목록 {len(pairs)}개 중 {hit}개 일치")
-    c_btn.button("🔄 시트 다시 불러오기", key=f"{prefix}_reload", on_click=_refresh)
+    c_btn.button("🔄 시트 불러오기", key=f"{prefix}_reload", on_click=_refresh)
     for a, b in pairs:
         kk = f"{a}\x00{b}"
         ken, kop, khs = _k(prefix, kk, "en"), _k(prefix, kk, "op"), _k(prefix, kk, "hs")
