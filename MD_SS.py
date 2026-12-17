@@ -174,7 +174,9 @@ def run_md_ss():
         st.markdown("### 📦 다보내 해외 업로드 정보")
         _names = _ss_intl_names(df)
         if not _names:
-            st.info("해외 시트에 들어갈 상품명이 없습니다. (해외 업로드 시트는 만들어지지 않습니다)")
+            _n_kr = int((df['국가코드'].astype(str) == 'KR').sum())
+            st.info(f"해외 시트에 들어갈 상품명이 없습니다. (CSV {len(df)}행 중 국내(KR) {_n_kr}행, 해외 {len(df) - _n_kr}행) "
+                    "— 해외 업로드 시트는 만들어지지 않습니다.")
         else:
             st.caption(f"해외 상품명 {len(_names)}개 — 입력한 값은 실행 시 '해외 업로드' 시트에 채워집니다.")
             up_mapping = ou.names_inputs(_names, "ss_up")
@@ -201,6 +203,13 @@ def run_md_ss():
             st.session_state['SS_buf_all'],
             file_name=f"SS_{today}_원본.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+        # 다보내 해외 업로드 추가 (최근 작업한 파일 / 파일 업로드)
+        if st.button("📦 다보내 해외 업로드 추가", key="ss_dabo_open"):
+            st.session_state['ss_dabo_on'] = not st.session_state.get('ss_dabo_on', False)
+        if st.session_state.get('ss_dabo_on'):
+            with st.container(border=True):
+                ou.render_panel("ss_dabo", st.session_state['SS_buf_all'], f"SS_{today}")
 
 
 def _ss_intl_names(df: pd.DataFrame):
