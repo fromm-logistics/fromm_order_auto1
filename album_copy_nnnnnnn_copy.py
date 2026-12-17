@@ -6,6 +6,7 @@ import random
 import traceback
 from openpyxl import load_workbook
 from openpyxl.styles import PatternFill
+import overseas_upload as ou  # 다보내 해외 업로드 시트
 from collections import defaultdict, Counter
 from random import randint
 from collections import Counter
@@ -37,6 +38,15 @@ def _dedupe_ids(values):
         used.add(cand)
         out.append(cand)
     return out
+
+
+def _alb_dabo(prefix, data, base):
+    """'다보내 해외 업로드 추가' 버튼 + 패널 (버튼으로 열기/닫기)"""
+    if st.button("📦 다보내 해외 업로드 추가", key=f"{prefix}_open"):
+        st.session_state[f"{prefix}_on"] = not st.session_state.get(f"{prefix}_on", False)
+    if st.session_state.get(f"{prefix}_on"):
+        with st.container(border=True):
+            ou.render_panel(prefix, data, base, recent_label="방금 만든 파일")
 
 
 def to_main():
@@ -435,12 +445,17 @@ def run_album():
                         ws_int.cell(i, zip_idx, value='999077')
 
             wb.save(buf)
+            st.session_state["alb_step2_buf"] = buf.getvalue()
             st.success("✅ 박스 분할 및 데이터 업데이트 완료!")
             st.download_button("📥 엑셀 다운로드", data=buf.getvalue(), file_name=f"{project_label}.박스분할결과.xlsx")
 
             col_d, col_i = st.columns(2)
             col_d.metric("국내 주문번호 수 (중복제외)", df_dom['주문번호'].nunique())
             col_i.metric("해외 주문번호 수 (중복제외)", df_int['주문번호'].nunique())
+
+        # 다보내 해외 업로드 추가 (박스 분할 결과 다운로드와 함께 표시)
+        if st.session_state.get("alb_step2_buf"):
+            _alb_dabo("alb_dabo2", st.session_state["alb_step2_buf"], f"{project_label}.박스분할결과")
 
 
     # ——————————————————————————————————————————————
@@ -538,6 +553,7 @@ def run_album():
 
     if "step3_buf_all" in st.session_state:
         st.download_button("▶ 전체 결과 다운로드", data=st.session_state["step3_buf_all"], file_name=f"{project_label}_최종본_정렬.xlsx")
+        _alb_dabo("alb_dabo3", st.session_state["step3_buf_all"], f"{project_label}_최종본_정렬")
         if "step3_dom_count" in st.session_state:
             col_d, col_i = st.columns(2)
             col_d.metric("국내 주문번호 수 (중복제외)", st.session_state["step3_dom_count"])
