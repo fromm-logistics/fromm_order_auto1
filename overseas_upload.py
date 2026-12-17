@@ -94,7 +94,7 @@ def get_product_names(xlsx_bytes):
         wb.close()
 
 
-def build_upload_sheet(wb, mapping):
+def build_upload_sheet(wb, mapping, key_mode="stock"):
     """wb 안의 '해외' 시트를 복사해 '해외 업로드' 시트 생성. mapping: {재고명: (영문명, 영문옵션, HS)}"""
     if SRC_SHEET not in wb.sheetnames:
         raise ValueError("'해외' 시트가 없습니다.")
@@ -107,9 +107,14 @@ def build_upload_sheet(wb, mapping):
     # 매칭 기준값(재고명, 없으면 상품명)을 삭제 전에 행별로 저장
     c_j = _find_col(ws, "재고명")
     c_p = _find_col(ws, "상품명")
+    c_o = _find_col(ws, "옵션명")
     row_keys = {}
     for r in range(2, ws.max_row + 1):
-        j = _norm(ws.cell(r, c_j).value) if c_j else ""
+        if key_mode == "name_opt":      # (상품명, 옵션명) 기준 — SS
+            row_keys[r] = (_norm(ws.cell(r, c_p).value) if c_p else "",
+                           _norm(ws.cell(r, c_o).value) if c_o else "")
+            continue
+        j = _norm(ws.cell(r, c_j).value) if c_j else ""   # 재고명 기준 — General/앨범
         if not j and c_p:
             j = _norm(ws.cell(r, c_p).value)
         row_keys[r] = j
@@ -165,10 +170,10 @@ def build_upload_sheet(wb, mapping):
     return ws, get_column_letter(c_hs)
 
 
-def add_upload_sheet(xlsx_bytes, mapping):
+def add_upload_sheet(xlsx_bytes, mapping, key_mode="stock"):
     """xlsx 바이트 → '해외 업로드' 시트가 추가된 xlsx 바이트, HS CODE 열 문자"""
     wb = load_workbook(io.BytesIO(xlsx_bytes))
-    _, hs_letter = build_upload_sheet(wb, mapping)
+    _, hs_letter = build_upload_sheet(wb, mapping, key_mode)
     out = io.BytesIO()
     wb.save(out)
     return out.getvalue(), hs_letter
@@ -238,3 +243,90 @@ def render_panel(prefix, recent_bytes, file_base, recent_label="최근 작업한
                            file_name=f"{file_base}_해외업로드.xlsx",
                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                            key=f"{prefix}_dl")
+
+
+# ───────────────────────────────────────────────────
+# MD 무게 관리 시트의 '다보내 해외 업로드' 탭 (SS 영문명/HS CODE 저장·재사용)
+#   A: 상품명 / B: 옵션명 / C: 상품명 영문 / D: 옵션명 영문 / E: HS CODE
+# ───────────────────────────────────────────────────
+DABO_SHEET = "다보내 해외 업로드"
+
+
+def _dabo_ws():
+    from weight_db import _client, WEIGHT_SPREADSHEET_ID
+    sh = _client().open_by_key(WEIGHT_SPREADSHEET_ID)
+    return sh.worksheet(DABO_SHEET)
+
+
+@st.cache_data(ttl=120)
+def load_dabo_db():
+    """{(상품명, 옵션명): (상품명 영문, 옵션명 영문, HS CODE)} — 실패 시 빈 dict"""
+    try:
+        vals = _dabo_ws().get_all_values()
+    except Exception:
+        return {}
+    out = {}
+    for i, r in enumerate(vals):
+        r = list(r) + [""] * 5
+        if i == 0 and r[0].strip() == "상품명":
+            continue
+        a, b = r[0].strip(), r[1].strip()
+        if a:
+            out[(a, b)] = (r[2].strip(), r[3].strip(), r[4].strip())
+    return out
+
+
+def save_dabo_rows(mapping):
+    """mapping {(상품명, 옵션명): (영문명, 영문옵션, HS)} 를 시트에 적재(있으면 C~E 갱신, 없으면 추가).
+    값이 모두 빈 항목은 건너뜀. 반환: (성공여부, 메시지)"""
+    items = [(k, v) for k, v in mapping.items() if any(x for x in v)]
+    if not items:
+        return True, "저장할 입력값이 없어 시트에 적재하지 않았습니다."
+    try:
+        ws = _dabo_ws()
+        vals = ws.get_all_values()
+        idx = {}
+        for i, r in enumerate(vals, 1):
+            r = list(r) + [""] * 5
+            if i == 1 and r[0].strip() == "상품명":
+                continue
+            if r[0].strip():
+                idx[(r[0].strip(), r[1].strip())] = (i, tuple(x.strip() for x in r[2:5]))
+        updates, appends = [], []
+        for (a, b), v in items:
+            if (a, b) in idx:
+                row_no, old = idx[(a, b)]
+                if tuple(v) != old:
+                    updates.append({"range": f"C{row_no}:E{row_no}", "values": [list(v)]})
+            else:
+                appends.append([a, b, v[0], v[1], v[2]])
+        if updates:
+            ws.batch_update(updates, value_input_option="RAW")
+        if appends:
+            ws.append_rows(appends, value_input_option="RAW")
+        load_dabo_db.clear()
+        return True, f"'{DABO_SHEET}' 시트에 적재 완료 (신규 {len(appends)}건, 수정 {len(updates)}건)"
+    except Exception as e:
+        return False, f"'{DABO_SHEET}' 시트 적재 실패: {type(e).__name__}: {e}"
+
+
+def pair_inputs(pairs, prefix):
+    """(상품명, 옵션명)별 입력칸 3개. 시트에 저장된 값이 있으면 미리 채움. 반환: {(상품명, 옵션명): (en, op, hs)}"""
+    db = load_dabo_db()
+    mapping, filled = {}, 0
+    for a, b in pairs:
+        kk = f"{a}\x00{b}"
+        ken, kop, khs = _k(prefix, kk, "en"), _k(prefix, kk, "op"), _k(prefix, kk, "hs")
+        if (a, b) in db and ken not in st.session_state:
+            v = db[(a, b)]
+            st.session_state[ken], st.session_state[kop], st.session_state[khs] = v
+            filled += 1
+        st.markdown(f"**{a} / {b}**" if b and b != a else f"**{a}**")
+        c1, c2, c3 = st.columns(3)
+        en = c1.text_input("상품명 영문", key=ken)
+        op = c2.text_input("옵션명 영문", key=kop)
+        hs = c3.text_input("HS CODE", key=khs)
+        mapping[(a, b)] = (en.strip(), op.strip(), hs.strip())
+    if db:
+        st.caption(f"시트('{DABO_SHEET}')에 저장된 {len(db)}건 참조 중")
+    return mapping
