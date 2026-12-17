@@ -1,0 +1,205 @@
+"""다보내 해외 업로드 시트 생성 (SS / General / 앨범 공용)
+
+엑셀의 '해외' 시트를 복사해 '해외 업로드' 시트를 만든다.
+  1) P(신분증 번호), R(패키지명), S(상품명(내부용)), V(재고명) 열 삭제
+  2) 주문번호 뒤에 '이지어드민 송장번호' 열 추가
+  3) 상품명 뒤에 '상품명 영문', 옵션명 뒤에 '옵션명 영문' 열 추가
+  4) 맨 끝에 HS CODE, LOSS 번호, TAX ID (또는 EORI 번호), 제조사 제품 ID (MPN), 표준 제품 ID (GTIN) 추가
+  5) 상품명 값에 맞춰 상품명 영문 / 옵션명 영문 / HS CODE 채우기
+"""
+import io
+import hashlib
+from copy import copy
+
+import streamlit as st
+from openpyxl import load_workbook
+from openpyxl.utils import get_column_letter
+
+SRC_SHEET = "해외"
+UPLOAD_SHEET = "해외 업로드"
+TAIL_COLS = ["HS CODE", "LOSS 번호", "TAX ID (또는 EORI 번호)",
+             "제조사 제품 ID (MPN)", "표준 제품 ID (GTIN)"]
+
+# 삭제 대상: (정확한 헤더, 포함 키워드, 원본 열 번호(폴백))
+_DELETE = [
+    ("신분증 번호", "신분증", 16),        # P
+    ("패키지명", "패키지", 18),          # R
+    ("상품명(내부용)", "내부용", 19),     # S
+    ("재고명", "재고명", 22),            # V
+]
+
+
+def _norm(v):
+    return "" if v is None else str(v).strip()
+
+
+def _find_col(ws, exact, contains=None):
+    heads = [_norm(c.value) for c in ws[1]]
+    for i, h in enumerate(heads, 1):
+        if h == exact:
+            return i
+    if contains:
+        for i, h in enumerate(heads, 1):
+            if contains in h:
+                return i
+    return None
+
+
+def get_product_names(xlsx_bytes):
+    """해외 시트 상품명(T열) 중복 제거 목록. 해외 시트가 없으면 None."""
+    wb = load_workbook(io.BytesIO(xlsx_bytes), read_only=True, data_only=True)
+    try:
+        if SRC_SHEET not in wb.sheetnames:
+            return None
+        ws = wb[SRC_SHEET]
+        rows = ws.iter_rows(values_only=True)
+        head = next(rows, None)
+        if not head:
+            return []
+        heads = [_norm(h) for h in head]
+        idx = heads.index("상품명") if "상품명" in heads else 19  # T열 폴백
+        out, seen = [], set()
+        for r in rows:
+            if idx >= len(r):
+                continue
+            v = _norm(r[idx])
+            if v and v not in seen:
+                seen.add(v)
+                out.append(v)
+        return out
+    finally:
+        wb.close()
+
+
+def build_upload_sheet(wb, mapping):
+    """wb 안의 '해외' 시트를 복사해 '해외 업로드' 시트 생성. mapping: {상품명: (영문명, 영문옵션, HS)}"""
+    if SRC_SHEET not in wb.sheetnames:
+        raise ValueError("'해외' 시트가 없습니다.")
+    if UPLOAD_SHEET in wb.sheetnames:
+        del wb[UPLOAD_SHEET]
+    src = wb[SRC_SHEET]
+    ws = wb.copy_worksheet(src)
+    ws.title = UPLOAD_SHEET
+
+    # 1) 열 삭제 (뒤에서부터)
+    del_idx = set()
+    for exact, kw, fallback in _DELETE:
+        c = _find_col(ws, exact, kw) or fallback
+        if c <= ws.max_column:
+            del_idx.add(c)
+    for c in sorted(del_idx, reverse=True):
+        ws.delete_cols(c)
+
+    def _insert_after(anchor_header, new_header):
+        c = _find_col(ws, anchor_header)
+        if c is None:
+            raise ValueError(f"'{anchor_header}' 열을 찾지 못했습니다.")
+        ws.insert_cols(c + 1)
+        ws.cell(1, c + 1).value = new_header
+        h = ws.cell(1, c)
+        n = ws.cell(1, c + 1)
+        n._style = copy(h._style)
+        return c + 1
+
+    # 2) 이지어드민 송장번호 (주문번호 뒤)
+    _insert_after("주문번호", "이지어드민 송장번호")
+    # 3) 상품명 영문 / 옵션명 영문
+    _insert_after("상품명", "상품명 영문")
+    _insert_after("옵션명", "옵션명 영문")
+    # 4) 끝에 추가 열
+    last = ws.max_column
+    for k, h in enumerate(TAIL_COLS, 1):
+        cell = ws.cell(1, last + k)
+        cell.value = h
+        cell._style = copy(ws.cell(1, last)._style)
+
+    # 5) 값 채우기
+    c_name = _find_col(ws, "상품명")
+    c_name_en = _find_col(ws, "상품명 영문")
+    c_opt_en = _find_col(ws, "옵션명 영문")
+    c_hs = _find_col(ws, "HS CODE")
+    for r in range(2, ws.max_row + 1):
+        key = _norm(ws.cell(r, c_name).value)
+        if key in mapping:
+            en, opt, hs = mapping[key]
+            if en:
+                ws.cell(r, c_name_en).value = en
+            if opt:
+                ws.cell(r, c_opt_en).value = opt
+            if hs:
+                ws.cell(r, c_hs).value = hs
+
+    # 시트 순서는 맨 끝 유지, 열 너비는 원본 시트 값을 쓰지 않고 기본값 사용
+    return ws, get_column_letter(c_hs)
+
+
+def add_upload_sheet(xlsx_bytes, mapping):
+    """xlsx 바이트 → '해외 업로드' 시트가 추가된 xlsx 바이트, HS CODE 열 문자"""
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    _, hs_letter = build_upload_sheet(wb, mapping)
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue(), hs_letter
+
+
+def _k(prefix, name, field):
+    return f"{prefix}_{field}_{hashlib.md5(name.encode('utf-8')).hexdigest()[:10]}"
+
+
+def names_inputs(names, prefix):
+    """상품명별 입력칸 3개(상품명 영문 / 옵션명 영문 / HS CODE). 반환: mapping"""
+    mapping = {}
+    for name in names:
+        st.markdown(f"**{name}**")
+        c1, c2, c3 = st.columns(3)
+        en = c1.text_input("상품명 영문", key=_k(prefix, name, "en"))
+        op = c2.text_input("옵션명 영문", key=_k(prefix, name, "op"))
+        hs = c3.text_input("HS CODE", key=_k(prefix, name, "hs"))
+        mapping[name] = (en.strip(), op.strip(), hs.strip())
+    return mapping
+
+
+def render_panel(prefix, recent_bytes, file_base, recent_label="최근 작업한 파일"):
+    """'다보내 해외 업로드 추가' 화면. recent_bytes: 최근 작업 파일(없으면 None)"""
+    st.markdown("##### 📦 다보내 해외 업로드 추가")
+    options = ([f"{recent_label} 사용"] if recent_bytes else []) + ["파일 업로드"]
+    src = st.radio("원본 파일", options, key=f"{prefix}_src", horizontal=True)
+    if src == "파일 업로드":
+        up = st.file_uploader("▶ '해외' 시트가 있는 xlsx 업로드", type=["xlsx"], key=f"{prefix}_up")
+        data = up.getvalue() if up is not None else None
+    else:
+        data = recent_bytes
+    if data is None:
+        st.caption("파일을 선택하면 해외 시트의 상품명 목록이 표시됩니다.")
+        return
+
+    try:
+        names = get_product_names(data)
+    except Exception as e:
+        st.error(f"파일을 읽지 못했습니다: {e}")
+        return
+    if names is None:
+        st.error("'해외' 시트가 없는 파일입니다.")
+        return
+    if not names:
+        st.info("해외 시트에 상품명이 없어 '해외 업로드' 시트를 만들 수 없습니다.")
+        return
+
+    st.caption(f"해외 시트 상품명 {len(names)}개")
+    mapping = names_inputs(names, prefix)
+
+    if st.button("✅ 해외 업로드 시트 생성", key=f"{prefix}_go"):
+        try:
+            out, hs_letter = add_upload_sheet(data, mapping)
+            st.session_state[f"{prefix}_out"] = (out, hs_letter)
+        except Exception as e:
+            st.session_state.pop(f"{prefix}_out", None)
+            st.error(f"생성 실패: {e}")
+    res = st.session_state.get(f"{prefix}_out")
+    if res:
+        out, hs_letter = res
+        st.success(f"'{UPLOAD_SHEET}' 시트가 추가되었습니다. (HS CODE는 {hs_letter}열)")
+        st.download_button("▶ 해외 업로드 포함 파일 다운로드", out,
+                           file_name=f"{file_base}_해외업로드.xlsx",
+                           mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                           key=f"{prefix}_dl")
