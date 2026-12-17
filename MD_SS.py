@@ -220,12 +220,19 @@ def _ss_intl_names(df: pd.DataFrame):
             names.append(nm)
     if "[김재중 아시아 투어MD_J-PARTY] 핀브로치" in names:
         names.append("[김재중 아시아 투어MD_J-PARTY] 핀브로치 포토카드")
+    # 재고명 → CSV의 원래 상품명 (표시용)
+    orig = {}
+    if '상품명' in df.columns:
+        for j, pn in zip(df['재고명'].astype(str), df['상품명'].astype(str)):
+            j, pn = j.strip(), pn.strip()
+            if pn and pn.lower() != 'nan' and pn not in orig.setdefault(j, []):
+                orig[j].append(pn)
     out, seen = [], set()
     for n in names:
         n = n.strip()
         if n and n not in seen:
             seen.add(n)
-            out.append(n)
+            out.append((n, " | ".join(orig.get(n, []))))
     return out
 
 
