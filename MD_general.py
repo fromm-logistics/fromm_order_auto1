@@ -404,7 +404,9 @@ def _process_general(df: pd.DataFrame, weight_map: dict, box_limit: int,
 
     # 3) 필터링 & 컬럼 추가
     res = res[res['수량']>0].copy()
-    res['상품명'] = res['상품명']
+    # 국내/해외 시트: 재고명을 상품명·옵션명에 붙여넣기 (포카 행은 아래에서 따로 삽입되므로 영향 없음)
+    res['상품명'] = res['재고명']
+    res['옵션명'] = res['재고명']
     res.loc[res['국가명'] == "Japan", '국가명'] = "."
 
     # 3-1) 금액별 포카 행 삽입 (복수 라운드)
