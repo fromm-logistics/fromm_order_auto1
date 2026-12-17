@@ -5,6 +5,7 @@ import datetime
 from openpyxl import load_workbook
 from openpyxl.styles import PatternFill
 from weight_db import load_weights, inject_floating_weight_btn  # ← 구글 시트 무게 DB
+import overseas_upload as ou  # 다보내 해외 업로드 시트
 
 # ───────────────────────────────────────────────────
 # 1) 유저가 수정·확장 가능한 영역:
@@ -167,11 +168,29 @@ def run_md_ss():
             if special_count:
                 st.info(f"📌 특전 재고 {special_count}개 — 각 주문의 마지막 박스 번호에 합산됩니다.")
 
+    # ── 다보내 해외 업로드: 해외 상품명별 영문명/HS CODE 입력 ──
+    up_mapping = {}
+    if df is not None:
+        st.markdown("### 📦 다보내 해외 업로드 정보")
+        _names = _ss_intl_names(df)
+        if not _names:
+            st.info("해외 시트에 들어갈 상품명이 없습니다. (해외 업로드 시트는 만들어지지 않습니다)")
+        else:
+            st.caption(f"해외 상품명 {len(_names)}개 — 입력한 값은 실행 시 '해외 업로드' 시트에 채워집니다.")
+            up_mapping = ou.names_inputs(_names, "ss_up")
+
     if df is not None and st.button("✅ 실행", disabled=bool(missing)):
         special_flags = st.session_state.get('ss_special_flags', {})
         special_set = {prod for prod, flag in special_flags.items() if flag}
         buf_all, buf_dom, buf_int = _process_ss(df, effective_tp, box_limit, special_set=special_set)
-        st.session_state['SS_buf_all'] = buf_all.getvalue()
+        _all_bytes = buf_all.getvalue()
+        if _all_bytes and up_mapping:
+            try:
+                _all_bytes, _hs = ou.add_upload_sheet(_all_bytes, up_mapping)
+                st.info(f"'해외 업로드' 시트가 추가되었습니다. (HS CODE는 {_hs}열)")
+            except Exception as e:
+                st.error(f"'해외 업로드' 시트 생성 실패: {e}")
+        st.session_state['SS_buf_all'] = _all_bytes
         st.session_state['SS_buf_dom'] = buf_dom.getvalue()
         st.session_state['SS_buf_int'] = buf_int.getvalue()
         st.success("SS 처리 완료!")
@@ -182,6 +201,32 @@ def run_md_ss():
             st.session_state['SS_buf_all'],
             file_name=f"SS_{today}_원본.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+def _ss_intl_names(df: pd.DataFrame):
+    """실행 전에 '해외' 시트에 들어갈 상품명(=재고명) 목록을 미리 계산 (_process_ss 규칙과 동일)."""
+    intl = df[df['국가코드'].astype(str) != 'KR']
+    if intl.empty:
+        return []
+    names = [str(x) for x in intl['재고명'].dropna()]
+    codes = pd.to_numeric(intl['재고코드'], errors='coerce')
+    extra = {
+        301420: "[이승윤 생일KIT] 컵홀더 2개입 OPP포장상품",
+        301392: "[온유 콘서트MD 퍼센트] 우양산 포토카드 (1종)",
+        500436: "[CAM 10CM_Chapter 1] 파우치 특전 포토카드",
+    }
+    for code, nm in extra.items():
+        if (codes == code).any():
+            names.append(nm)
+    if "[김재중 아시아 투어MD_J-PARTY] 핀브로치" in names:
+        names.append("[김재중 아시아 투어MD_J-PARTY] 핀브로치 포토카드")
+    out, seen = [], set()
+    for n in names:
+        n = n.strip()
+        if n and n not in seen:
+            seen.add(n)
+            out.append(n)
+    return out
 
 
 def _process_ss(df: pd.DataFrame, tp: dict, limit: int, special_set: set = None):
