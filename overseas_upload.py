@@ -59,7 +59,9 @@ def get_product_names(xlsx_bytes):
         if not head:
             return []
         heads = [_norm(h) for h in head]
-        idx = heads.index("상품명") if "상품명" in heads else 19  # T열 폴백
+        # 재고명 기준 (없으면 상품명)
+        idx = heads.index("재고명") if "재고명" in heads else (
+            heads.index("상품명") if "상품명" in heads else 19)
         out, seen = [], set()
         for r in rows:
             if idx >= len(r):
@@ -82,6 +84,10 @@ def build_upload_sheet(wb, mapping):
     src = wb[SRC_SHEET]
     ws = wb.copy_worksheet(src)
     ws.title = UPLOAD_SHEET
+
+    # 매칭 기준값(재고명, 없으면 상품명)을 삭제 전에 행별로 저장
+    c_key = _find_col(ws, "재고명") or _find_col(ws, "상품명") or 20
+    row_keys = {r: _norm(ws.cell(r, c_key).value) for r in range(2, ws.max_row + 1)}
 
     # 1) 열 삭제 (뒤에서부터)
     del_idx = set()
@@ -116,12 +122,11 @@ def build_upload_sheet(wb, mapping):
         cell._style = copy(ws.cell(1, last)._style)
 
     # 5) 값 채우기
-    c_name = _find_col(ws, "상품명")
     c_name_en = _find_col(ws, "상품명 영문")
     c_opt_en = _find_col(ws, "옵션명 영문")
     c_hs = _find_col(ws, "HS CODE")
     for r in range(2, ws.max_row + 1):
-        key = _norm(ws.cell(r, c_name).value)
+        key = row_keys.get(r, "")
         if key in mapping:
             en, opt, hs = mapping[key]
             if en:
@@ -172,7 +177,7 @@ def render_panel(prefix, recent_bytes, file_base, recent_label="최근 작업한
     else:
         data = recent_bytes
     if data is None:
-        st.caption("파일을 선택하면 해외 시트의 상품명 목록이 표시됩니다.")
+        st.caption("파일을 선택하면 해외 시트의 재고명 목록이 표시됩니다.")
         return
 
     try:
@@ -184,10 +189,10 @@ def render_panel(prefix, recent_bytes, file_base, recent_label="최근 작업한
         st.error("'해외' 시트가 없는 파일입니다.")
         return
     if not names:
-        st.info("해외 시트에 상품명이 없어 '해외 업로드' 시트를 만들 수 없습니다.")
+        st.info("해외 시트에 재고명이 없어 '해외 업로드' 시트를 만들 수 없습니다.")
         return
 
-    st.caption(f"해외 시트 상품명 {len(names)}개")
+    st.caption(f"해외 시트 재고명 {len(names)}개")
     mapping = names_inputs(names, prefix)
 
     if st.button("✅ 해외 업로드 시트 생성", key=f"{prefix}_go"):
