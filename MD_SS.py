@@ -308,9 +308,10 @@ def _process_ss(df: pd.DataFrame, tp: dict, limit: int, special_set: set = None)
             weight = float(tp.get(row['재고명'], 0) or 0)
             qty = int(row['수량'])
             while qty > 0:
-                if total_w + weight > limit:
+                if total_w > 0 and total_w + weight > limit:
                     suffix, total_w = suffix + 1, 0.0
                 can = min(qty, int((limit - total_w) // weight) if weight > 0 else qty)
+                can = max(can, 1)  # 상품 1개가 박스 한도보다 무거워도 최소 1개는 담아 무한루프 방지
                 nr = row.copy()
                 nr['수량'] = can
                 nr['주문번호'] = f"{base_order_no}-{suffix}"

@@ -62,17 +62,17 @@ def run_album():
     # ——————————————————————————————————————————————
     # 스텝 관리 초기화
     # ——————————————————————————————————————————————
-    if 'step' not in st.session_state:
-        st.session_state.step = 1
-    if 'df_step1' not in st.session_state:
-        st.session_state.df_step1 = None
-    if 'df_step2' not in st.session_state:
-        st.session_state.df_step2 = None
+    if 'alb_step' not in st.session_state:
+        st.session_state.alb_step = 1
+    if 'alb_df_step1' not in st.session_state:
+        st.session_state.alb_df_step1 = None
+    if 'alb_df_step2' not in st.session_state:
+        st.session_state.alb_df_step2 = None
 
     def go_next():
-        st.session_state.step += 1
+        st.session_state.alb_step += 1
     def go_prev():
-        st.session_state.step = max(1, st.session_state.step - 1)
+        st.session_state.alb_step = max(1, st.session_state.alb_step - 1)
 
     # ——————————————————————————————————————————————
     # 상단 UI
@@ -83,7 +83,7 @@ def run_album():
     with col1:
         st.button("◀ 이전 단계", on_click=go_prev)
     with col2:
-        st.markdown(f"### Step {st.session_state.step} / 3")
+        st.markdown(f"### Step {st.session_state.alb_step} / 3")
     with col3:
         st.button("다음 단계 ▶", on_click=go_next)
 
@@ -96,7 +96,7 @@ def run_album():
     # ——————————————————————————————————————————————
     # STEP 1: 당첨자 제외
     # ——————————————————————————————————————————————
-    if st.session_state.step == 1:
+    if st.session_state.alb_step == 1:
         st.header("1️⃣ 당첨자 제외")
 
         # A 파일 업로드 (원본 주문서)
@@ -104,16 +104,16 @@ def run_album():
         if file_a:
             df_a = pd.read_csv(file_a, dtype={'우편번호': str, '전화번호': str})
             st.success(f"A 파일: {df_a.shape[0]}행 로드 완료")
-            st.session_state.df_step1 = df_a.copy()
-            st.session_state.df_step1_original = df_a.copy()
+            st.session_state.alb_df_step1 = df_a.copy()
+            st.session_state.alb_df_step1_original = df_a.copy()
 
         # 재고명 선택 및 B 파일 업로드 (당첨자 명단)
         exclude_stock = None
         file_b = None
         selected_options = []
 
-        if st.session_state.df_step1 is not None:
-            stocks = sorted(st.session_state.df_step1['재고명'].dropna().unique())
+        if st.session_state.alb_df_step1 is not None:
+            stocks = sorted(st.session_state.alb_df_step1['재고명'].dropna().unique())
             exclude_stock = st.selectbox("▶ 당첨자 제외할 재고명 선택", stocks)
             file_b = st.file_uploader("B: 당첨자 Excel 파일 업로드", type="xlsx", key="step1_b")
 
@@ -127,7 +127,7 @@ def run_album():
         if st.button("🔪 당첨자 제외 실행"):
             if not project_label:
                 st.error("프로젝트 이름을 입력해주세요.")
-            elif st.session_state.df_step1 is None:
+            elif st.session_state.alb_df_step1 is None:
                 st.error("먼저 A 파일을 업로드하세요.")
             elif exclude_stock is None:
                 st.error("제외할 재고명을 선택하세요.")
@@ -136,7 +136,7 @@ def run_album():
             elif not selected_options:
                 st.error("제외할 옵션을 하나 이상 선택해주세요.")
             else:
-                df = st.session_state.df_step1.copy()
+                df = st.session_state.alb_df_step1.copy()
                 df_b_full = pd.read_excel(file_b, sheet_name="notice", dtype={'우편번호': str})
 
                 # 선택된 옵션에 해당하는 당첨자만 필터링
@@ -163,14 +163,14 @@ def run_album():
                 df["id"] = df["id"].astype(str) # 형충돌 방지
                 df = df.sort_values(by=["주문번호", "id"]).reset_index(drop=True)
 
-                st.session_state.df_step1 = df
+                st.session_state.alb_df_step1 = df
                 st.success(f"✅ 선택된 옵션({', '.join(selected_options)}) 당첨자 제외 완료!")
                 st.dataframe(df.head())
 
                 # XLSX 결과 생성
                 buf_step1 = io.BytesIO()
                 with pd.ExcelWriter(buf_step1, engine="openpyxl") as writer:
-                    df_a_sorted = st.session_state.get("df_step1_original", pd.DataFrame())
+                    df_a_sorted = st.session_state.get('alb_df_step1_original', pd.DataFrame())
                     df_a_sorted["id"] = df_a_sorted["id"].astype(str)
                     df_a_sorted = df_a_sorted.sort_values(by=["주문번호", "id"])
 
@@ -178,13 +178,13 @@ def run_album():
                     df.to_excel(writer, sheet_name="당첨자빼기진행_주문서", index=False)
 
                 buf_step1.seek(0)
-                st.session_state["step1_buf"] = buf_step1.getvalue()
+                st.session_state["alb_step1_buf"] = buf_step1.getvalue()
 
         # XLSX 다운로드 버튼
-        if st.session_state.df_step1 is not None and "step1_buf" in st.session_state:
+        if st.session_state.alb_df_step1 is not None and "alb_step1_buf" in st.session_state:
             st.download_button(
                 "▶ Step1 결과 다운로드 (XLSX)",
-                data=st.session_state["step1_buf"],
+                data=st.session_state["alb_step1_buf"],
                 file_name=f"{project_label}_당첨자제외_{exclude_stock}.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             )
@@ -192,7 +192,7 @@ def run_album():
     # ――――――――――――――――――――――――――
     # STEP 2: 박스 분할 (재고별 박스 수량 설정 추가)
     # ――――――――――――――――――――――――――
-    elif st.session_state.step == 2:
+    elif st.session_state.alb_step == 2:
         st.header("2️⃣ 박스 분할")
 
         up = st.file_uploader("▶ 입력 파일 업로드 (CSV 또는 XLSX)", type=["csv", "xlsx"], key="step2_in")
