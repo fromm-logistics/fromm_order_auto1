@@ -297,7 +297,7 @@ def _rebuild_general(df: pd.DataFrame, box_limit_val: int = 15000):
     저장된 작업 내역(포카 설정 / 행 추가 설정)을 기준으로 결과 파일을 처음부터 다시 생성.
     → 작업 순서(포카 먼저/행 추가 먼저)와 상관없이 최종 결과가 동일.
     """
-    weights = st.session_state.get('fs_custom_weights', {})
+    weights = st.session_state.get('gen_custom_weights', {})
     cfgs = st.session_state.get('gen_poka_cfgs')
     flags = st.session_state.get('gen_special_flags', {})
     special_set = {p for p, f in flags.items() if f}
@@ -315,9 +315,9 @@ def _rebuild_general(df: pd.DataFrame, box_limit_val: int = 15000):
         dom_b = _keep_sheets(all_b, ['국내'])
         int_b = _keep_sheets(all_b, ['해외'])
 
-    st.session_state['fs_buf_all'] = all_b
-    st.session_state['fs_buf_dom'] = dom_b
-    st.session_state['fs_buf_int'] = int_b
+    st.session_state['gen_buf_all'] = all_b
+    st.session_state['gen_buf_dom'] = dom_b
+    st.session_state['gen_buf_int'] = int_b
     st.session_state['gen_add_summary'] = summ
     return summ
 
@@ -469,7 +469,7 @@ def _process_general(df: pd.DataFrame, weight_map: dict, box_limit: int,
     def gen(r,i):
         if r['상품명'].endswith("핀브로치 포토카드"):
             return str(random.randint(10**14,10**15-1))
-        if not r['id']:
+        if pd.isna(r['id']) or str(r['id']).strip() in ('', 'nan'):
             rnd = f"{random.randint(0,9999999999):010d}"
             return f"NAN_{rnd[:3]}_{rnd[3:6]}_{rnd[6:]}"
         return f"{r['id']}-{str(r.get('배송비묶음',''))[:3]}-{i+1}"
@@ -709,7 +709,7 @@ def _run_add_rows(df: pd.DataFrame, box_limit_val: int = 15000):
         st.rerun()
 
     # 작업 대상: 상품 나누기(및 포카 추가) 결과 파일
-    src_bytes = st.session_state.get('fs_buf_all')
+    src_bytes = st.session_state.get('gen_buf_all')
     if not src_bytes:
         st.info("먼저 '상품 나누기 실행'을 진행해 주세요.")
         return
@@ -863,17 +863,17 @@ def run_md_general():
         key="back_to_md_main_from_general"
     )
 
-    if 'step' not in st.session_state:
-        st.session_state.step = 1
-    if 'df_step1' not in st.session_state:
-        st.session_state.df_step1 = None
-    if 'df_step2' not in st.session_state:
-        st.session_state.df_step2 = None
+    if 'gen_step' not in st.session_state:
+        st.session_state.gen_step = 1
+    if 'gen_df_step1' not in st.session_state:
+        st.session_state.gen_df_step1 = None
+    if 'gen_df_step2' not in st.session_state:
+        st.session_state.gen_df_step2 = None
 
     def go_next():
-            st.session_state.step = min(2, st.session_state.step + 1)
+            st.session_state.gen_step = min(2, st.session_state.gen_step + 1)
     def go_prev():
-            st.session_state.step = max(1, st.session_state.step - 1)
+            st.session_state.gen_step = max(1, st.session_state.gen_step - 1)
 
     st.title("📦 MD 자동화")
 
@@ -881,34 +881,34 @@ def run_md_general():
     with col1:
         st.button("◀ 이전 단계", on_click=go_prev)
     with col2:
-        st.markdown(f"### Step {st.session_state.step} / 2")
+        st.markdown(f"### Step {st.session_state.gen_step} / 2")
     with col3:
         st.button("다음 단계 ▶", on_click=go_next)
 
     st.write("---")
 
-    if st.session_state.step == 1:
+    if st.session_state.gen_step == 1:
         st.subheader("1️⃣ 상품 나누기 진행")
 
         uploaded_file = st.file_uploader("▶ CSV 파일 업로드", type=["csv"], key="fs_csv_upload")
         if uploaded_file:
             df = pd.read_csv(uploaded_file, dtype=str)
-            st.session_state["fs_df"] = df
+            st.session_state["gen_df"] = df
             # 새 파일을 올리면 이전 작업(포카/행 추가/결과 파일) 초기화
             _sig = f"{uploaded_file.name}:{uploaded_file.size}"
             if st.session_state.get('gen_up_sig') != _sig:
                 st.session_state['gen_up_sig'] = _sig
                 for _k in ['gen_poka_cfgs', 'gen_add_op', 'gen_divided', 'gen_add_summary',
-                           'fs_buf_all', 'fs_buf_dom', 'fs_buf_int']:
+                           'gen_buf_all', 'gen_buf_dom', 'gen_buf_int']:
                     st.session_state.pop(_k, None)
                 st.session_state['gen_view'] = 'main'
             st.success(f"CSV 업로드 완료: {df.shape[0]}행")
         else:
-            df = st.session_state.get("fs_df", None)
+            df = st.session_state.get("gen_df", None)
 
         if df is not None:
             product_names = sorted(df["상품명"].dropna().unique())
-            saved_weights = st.session_state.get("fs_custom_weights", {})
+            saved_weights = st.session_state.get("gen_custom_weights", {})
             new_weights = {}
 
             st.markdown("### 🧾 상품명과 무게 입력")
@@ -953,7 +953,7 @@ def run_md_general():
                         st.markdown("</div>", unsafe_allow_html=True)
                         new_weights[prod] = weight
 
-            st.session_state["fs_custom_weights"] = new_weights
+            st.session_state["gen_custom_weights"] = new_weights
             st.success("✅ 모든 무게 정보가 저장되었습니다.")
 
             # ── 특전 상품 설정: 상품금액(X열)이 0인 상품이 있을 때만 표시 ──
@@ -1002,7 +1002,7 @@ def run_md_general():
                 if st.button("← 돌아가기", key="gen_dabo_back"):
                     st.session_state['gen_view'] = 'main'
                     st.rerun()
-                ou.render_panel("gen_dabo", st.session_state.get('fs_buf_all'),
+                ou.render_panel("gen_dabo", st.session_state.get('gen_buf_all'),
                                 f"일반상품_{datetime.datetime.now().strftime('%y%m%d')}",
                                 recent_label="최근 작업한 파일")
             else:
@@ -1023,10 +1023,10 @@ def run_md_general():
                     done_a = st.session_state.get('gen_add_op') is not None
 
                     # 원본 시트 다운로드 (추가 작업 위에 배치)
-                    if 'fs_buf_all' in st.session_state:
+                    if 'gen_buf_all' in st.session_state:
                         today = datetime.datetime.now().strftime("%y%m%d")
                         st.download_button("▶ 원본 시트 다운로드",
-                            st.session_state['fs_buf_all'],
+                            st.session_state['gen_buf_all'],
                             file_name=f"일반상품_{today}_원본.xlsx",
                             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                             key="gen_dl_all")
@@ -1057,7 +1057,7 @@ def run_md_general():
                                     st.rerun()
 
 
-    elif st.session_state.step == 2:
+    elif st.session_state.gen_step == 2:
         st.subheader("2️⃣ 가격 예측 및 카테고리 설정")
         def run_md_prediction():
             PRICE_TABLE_PATH = "가격테이블.xlsx"
